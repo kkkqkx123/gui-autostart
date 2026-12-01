@@ -2,24 +2,46 @@
 
 [English](README.md) | 简体中文
 
-# gpui-autostart
+# autostart
 
-为 [GPUI](https://github.com/zed-industries/zed) 应用提供的原生开机自启（登录时启动）集成。
+原生开机自启（登录时启动）集成，拆分为框架无关内核与轻量宿主适配层。
 
 - 通过平台原生登录项机制注册应用：macOS 上使用 `SMAppService`（带 `LaunchAgent` 回退），Windows 上使用 `HKCU\...\Run` 注册表项，Linux 上使用 XDG autostart `.desktop` 文件。
-- 一套 API 覆盖 macOS、Windows 和 Linux；每个操作都接受所选 GPUI flavor 的 `gpui::App`。
-- `Autostart` 句柄不是 `Send`。请在 GPUI 线程上创建和使用它，与其他进入应用状态的句柄一致。
+- `autostart-core`：不依赖任何 UI 框架。任何 Rust 程序（裸 CLI、后台服务、基于任意桌面框架的应用）都可直接使用；其句柄是 `Send + Sync` 的。
+- `autostart-host-gpui`：GPUI 适配层。它增加 GPUI 线程检查，每个操作都接受所选 GPUI flavor 的 `gpui::App`。`Autostart` 句柄不是 `Send`：请在 GPUI 线程上创建和使用它，与其他进入应用状态的句柄一致。
 
 ## 用法
+
+框架无关（任意 Rust 程序）：
+
+```toml
+[dependencies]
+autostart-core = "0.1"
+```
+
+```rust
+use autostart_core::Autostart;
+
+let autostart = Autostart::builder()
+    .with_app_name("Mail")
+    .with_args(["--minimized"])
+    .build()?;
+
+if !autostart.is_enabled()? {
+    autostart.enable()?;
+}
+```
+
+GPUI 应用：
 
 ```toml
 [dependencies]
 gpui-kit = "0.8"
-gpui-autostart = { version = "0.1", default-features = false, features = ["gpui-kit"] }
+autostart-host-gpui = { version = "0.1", default-features = false, features = ["gpui-kit"] }
 ```
 
 ```rust
-use gpui_autostart::Autostart;
+use autostart_host_gpui::Autostart;
 
 let autostart = Autostart::builder()
     .with_app_name("Mail")
@@ -33,15 +55,14 @@ if !autostart.is_enabled(cx)? {
 
 `app_name` 是注册项的名称（注册表值名称、`.desktop` 文件名、`LaunchAgent` label）。可执行文件默认取 `std::env::current_exe()`，且必须是绝对路径。`enable` 和 `disable` 是幂等的：`enable` 会以当前设置刷新注册，`disable` 在没有注册项时同样成功。
 
-## 选择 GPUI flavor
+## 选择 GPUI flavor（仅 host crate）
 
 | feature | GPUI flavor |
 | --- | --- |
-| `gpui`（默认） | 上游 GPUI（Zed） |
-| `gpui-kit` | GPUI Kit（`gpui-pre`） |
-| `gpui-ce` | GPUI Community Edition |
+| `gpui-kit`（默认） | GPUI Kit（`gpui-pre`） |
+| `gpui-fast` | GPUI Fast |
 
-请关闭默认 features 并恰好启用一个。flavor 必须与应用自身构建所用的 GPUI 一致，因为每个操作都接受该 flavor 的 `gpui::App`。
+请关闭默认 features 并恰好启用一个。flavor 必须与应用自身构建所用的 GPUI 一致，因为每个操作都接受该 flavor 的 `gpui::App`。`autostart-core` 没有 flavor：它完全不依赖 UI 框架。
 
 ## 平台机制
 

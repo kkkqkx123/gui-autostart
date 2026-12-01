@@ -25,6 +25,7 @@ pub(crate) fn registration_id(app_name: &str) -> String {
 }
 
 /// Dispatches auto-start operations to the current platform.
+#[derive(Clone)]
 pub(crate) struct PlatformAutostart {
     #[cfg(target_os = "linux")]
     inner: linux::LinuxAutostart,

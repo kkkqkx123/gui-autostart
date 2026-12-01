@@ -14,6 +14,7 @@ use crate::{
 
 /// Registers auto-start entries through `SMAppService`, falling back to a
 /// `LaunchAgent` plist on systems without `SMAppService`.
+#[derive(Clone)]
 pub(crate) struct MacAutostart {
     launch_agent: bool,
 }
@@ -190,7 +191,7 @@ fn launch_agent_label(app_name: &str) -> String {
         })
         .collect();
     if label.is_empty() {
-        "gpui-autostart".to_owned()
+        "autostart".to_owned()
     } else {
         label
     }
@@ -257,7 +258,7 @@ mod tests {
     fn test_launch_agent_label() {
         assert_eq!(launch_agent_label("Mail Client"), "Mail-Client");
         assert_eq!(launch_agent_label("com.example.Mail"), "com.example.Mail");
-        assert_eq!(launch_agent_label(""), "gpui-autostart");
+        assert_eq!(launch_agent_label(""), "autostart");
         assert_eq!(launch_agent_label("***"), "---");
     }
 

@@ -1,4 +1,4 @@
-//! A windowless CLI demonstrating `gpui-autostart`.
+//! A windowless CLI demonstrating `autostart-host-gpui`.
 //!
 //! ```sh
 //! cargo run -p autostart_demo -- status
@@ -17,7 +17,7 @@
 
 use gpui_kit::platform as gpui_platform;
 use gpui_kit::App;
-use gpui_autostart::Autostart;
+use autostart_host_gpui::Autostart;
 use anyhow::{Result, bail};
 
 const APP_NAME: &str = "GPUI Autostart Example";
@@ -27,7 +27,7 @@ fn main() {
     let mut exit_code = 0;
     gpui_platform::application().run(move |cx: &mut App| {
         if let Err(error) = run(&command, cx) {
-            eprintln!("gpui-autostart example failed: {error:#}");
+            eprintln!("autostart example failed: {error:#}");
             exit_code = 1;
         }
         cx.quit();
@@ -128,11 +128,11 @@ fn assert_platform_footprint(exe: &std::path::Path, present: bool) -> Result<()>
         let mut found = None;
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
-                if let Ok(contents) = std::fs::read_to_string(entry.path()) {
-                    if contents.contains(&exe.to_string_lossy().as_ref()) {
-                        found = Some(entry.path());
-                        break;
-                    }
+                if let Ok(contents) = std::fs::read_to_string(entry.path())
+                    && contents.contains(exe.to_string_lossy().as_ref())
+                {
+                    found = Some(entry.path());
+                    break;
                 }
             }
         }

@@ -9,6 +9,7 @@ use crate::{
 };
 
 /// Registers auto-start entries through the XDG autostart directory.
+#[derive(Clone)]
 pub(crate) struct LinuxAutostart;
 
 impl LinuxAutostart {

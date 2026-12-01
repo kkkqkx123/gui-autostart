@@ -19,6 +19,7 @@ use crate::{
 const RUN_SUBKEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 /// Registers auto-start entries in the `HKCU\...\Run` registry key.
+#[derive(Clone)]
 pub(crate) struct WindowsAutostart;
 
 impl WindowsAutostart {

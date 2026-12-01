@@ -4,67 +4,44 @@ use std::{
     thread::{self, ThreadId},
 };
 
-use crate::{Error, Result, backend::{self, PlatformAutostart}};
+use autostart_core::{Autostart as CoreAutostart, AutostartStatus};
 
-/// The registration settings every platform backend receives.
-#[derive(Clone, Debug)]
-pub(crate) struct AutostartConfig {
-    pub(crate) app_name: String,
-    pub(crate) exe_path: PathBuf,
-    pub(crate) args: Vec<String>,
-}
+/// The result type returned by host operations.
+pub type Result<T> = std::result::Result<T, Error>;
 
-/// The state of the current platform's auto-start registration.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AutostartStatus {
-    /// No auto-start registration exists.
-    Disabled,
-    /// The application is registered and launches at login.
-    Enabled,
-    /// macOS: registered, but the user has not approved the login item in
-    /// System Settings yet.
-    RequiresApproval,
-    /// The platform reported a state this crate cannot map. Carries a message
-    /// explaining what the platform said.
-    Error(String),
-}
+/// An error produced while registering or querying an auto-start entry.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// An operation was attempted from a thread other than the creating thread.
+    #[error("auto-start operation must run on the GPUI thread")]
+    WrongThread,
 
-impl AutostartStatus {
-    /// Whether the application currently launches at login.
-    ///
-    /// [`Self::RequiresApproval`] is not enabled: the system will not launch
-    /// the application until the user approves the login item.
-    pub fn is_enabled(&self) -> bool {
-        matches!(self, Self::Enabled)
-    }
+    /// The wrapped core operation failed.
+    #[error(transparent)]
+    Core(#[from] autostart_core::Error),
 }
 
 /// A cloneable handle to the platform's auto-start registration.
 ///
 /// `Autostart` is intentionally not `Send`: the registration and the GPUI
 /// application state it is used from are bound to the thread on which the
-/// handle was built.
+/// handle was built. All platform work forwards to
+/// [`autostart_core::Autostart`].
 #[derive(Clone)]
 pub struct Autostart {
     inner: Rc<AutostartInner>,
 }
 
 struct AutostartInner {
+    core: CoreAutostart,
     thread_id: ThreadId,
-    config: AutostartConfig,
-    /// The identifier the platform stores the registration under, computed
-    /// once at build time from `config.app_name`.
-    registration_id: String,
-    backend: PlatformAutostart,
 }
 
 /// Configures and creates an [`Autostart`].
 #[must_use]
 #[derive(Default)]
 pub struct AutostartBuilder {
-    app_name: Option<String>,
-    exe_path: Option<PathBuf>,
-    args: Vec<String>,
+    inner: autostart_core::AutostartBuilder,
 }
 
 impl AutostartBuilder {
@@ -72,65 +49,44 @@ impl AutostartBuilder {
     /// registry value name on Windows or the `.desktop` file name on Linux.
     /// Required before [`Self::build`].
     pub fn with_app_name(mut self, app_name: impl Into<String>) -> Self {
-        self.app_name = Some(app_name.into());
+        self.inner = self.inner.with_app_name(app_name);
         self
     }
 
     /// Sets the executable the platform launches at login. Must be absolute.
     /// Defaults to `std::env::current_exe()`.
     pub fn with_exe_path(mut self, exe_path: impl Into<PathBuf>) -> Self {
-        self.exe_path = Some(exe_path.into());
+        self.inner = self.inner.with_exe_path(exe_path);
         self
     }
 
     /// Replaces the arguments the platform passes to the executable at login.
     pub fn with_args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        self.args = args.into_iter().map(Into::into).collect();
+        self.inner = self.inner.with_args(args);
         self
     }
 
     /// The configured application name.
     pub fn app_name(&self) -> Option<&str> {
-        self.app_name.as_deref()
+        self.inner.app_name()
     }
 
     /// The configured executable path.
     pub fn exe_path(&self) -> Option<&Path> {
-        self.exe_path.as_deref()
+        self.inner.exe_path()
     }
 
     /// The configured launch arguments.
     pub fn args(&self) -> &[String] {
-        &self.args
+        self.inner.args()
     }
 
     /// Validates the settings and creates the [`Autostart`] handle.
     pub fn build(self) -> Result<Autostart> {
-        let Some(app_name) = self.app_name.filter(|name| !name.trim().is_empty()) else {
-            return Err(Error::InvalidConfig(
-                "app_name must not be empty".to_owned(),
-            ));
-        };
-        let exe_path = match self.exe_path {
-            Some(exe_path) => exe_path,
-            None => std::env::current_exe().map_err(Error::native)?,
-        };
-        if !exe_path.is_absolute() {
-            return Err(Error::InvalidConfig(format!(
-                "exe_path must be absolute: {}",
-                exe_path.display()
-            )));
-        }
         Ok(Autostart {
             inner: Rc::new(AutostartInner {
+                core: self.inner.build()?,
                 thread_id: thread::current().id(),
-                registration_id: backend::registration_id(&app_name),
-                config: AutostartConfig {
-                    app_name,
-                    exe_path,
-                    args: self.args,
-                },
-                backend: PlatformAutostart::new()?,
             }),
         })
     }
@@ -146,20 +102,22 @@ impl Autostart {
     /// again refreshes the registration with the current settings.
     pub fn enable(&self, _cx: &mut gpui::App) -> Result<()> {
         self.check_thread()?;
-        self.inner.backend.enable(&self.inner.config)
+        self.inner.core.enable()?;
+        Ok(())
     }
 
     /// Removes the registration so the application no longer launches at
     /// login. Idempotent: removing an absent registration succeeds.
     pub fn disable(&self, _cx: &mut gpui::App) -> Result<()> {
         self.check_thread()?;
-        self.inner.backend.disable(&self.inner.config)
+        self.inner.core.disable()?;
+        Ok(())
     }
 
     /// Returns the state of the registration.
     pub fn status(&self, _cx: &mut gpui::App) -> Result<AutostartStatus> {
         self.check_thread()?;
-        self.inner.backend.status(&self.inner.config)
+        Ok(self.inner.core.status()?)
     }
 
     /// Whether the application currently launches at login.
@@ -174,7 +132,7 @@ impl Autostart {
     /// label on macOS (`SMAppService` registers the main app bundle and does
     /// not use it), and the `Run` registry value name on Windows.
     pub fn registration_id(&self) -> &str {
-        &self.inner.registration_id
+        self.inner.core.registration_id()
     }
 
     fn check_thread(&self) -> Result<()> {
@@ -208,19 +166,33 @@ mod tests {
         assert_eq!(builder.args(), ["--minimized", "--hidden"]);
 
         let autostart = builder.build().unwrap();
-        assert_eq!(autostart.inner.config.app_name, "Mail");
-        assert_eq!(autostart.inner.config.exe_path, Path::new("/opt/mail/mail"));
-        assert_eq!(autostart.inner.config.args, ["--minimized", "--hidden"]);
+        assert_eq!(autostart.registration_id(), "Mail");
     }
 
     #[test]
-    fn test_autostart_builder_defaults_to_current_exe() {
-        let autostart = Autostart::builder().with_app_name("Mail").build().unwrap();
-        assert_eq!(
-            autostart.inner.config.exe_path,
-            std::env::current_exe().unwrap()
-        );
-        assert!(autostart.inner.config.args.is_empty());
+    fn test_autostart_builder_validation() {
+        let missing_name = Autostart::builder()
+            .with_exe_path("/opt/mail/mail")
+            .build();
+        assert!(matches!(
+            missing_name,
+            Err(Error::Core(autostart_core::Error::InvalidConfig(_)))
+        ));
+
+        let blank_name = Autostart::builder().with_app_name("   ").build();
+        assert!(matches!(
+            blank_name,
+            Err(Error::Core(autostart_core::Error::InvalidConfig(_)))
+        ));
+
+        let relative_exe = Autostart::builder()
+            .with_app_name("Mail")
+            .with_exe_path("mail")
+            .build();
+        assert!(matches!(
+            relative_exe,
+            Err(Error::Core(autostart_core::Error::InvalidConfig(_)))
+        ));
     }
 
     #[test]
@@ -235,33 +207,5 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(autostart.registration_id(), "com.example.Mail");
-
-        // An empty identifier falls back to a non-empty default instead of
-        // producing an unusable registration name.
-        let autostart = Autostart::builder().with_app_name("***").build().unwrap();
-        assert!(!autostart.registration_id().is_empty());
-    }
-
-    #[test]
-    fn test_autostart_builder_validation() {
-        let missing_name = Autostart::builder().with_exe_path("/opt/mail/mail").build();
-        assert!(matches!(missing_name, Err(Error::InvalidConfig(_))));
-
-        let blank_name = Autostart::builder().with_app_name("   ").build();
-        assert!(matches!(blank_name, Err(Error::InvalidConfig(_))));
-
-        let relative_exe = Autostart::builder()
-            .with_app_name("Mail")
-            .with_exe_path("mail")
-            .build();
-        assert!(matches!(relative_exe, Err(Error::InvalidConfig(_))));
-    }
-
-    #[test]
-    fn test_autostart_status_is_enabled() {
-        assert!(AutostartStatus::Enabled.is_enabled());
-        assert!(!AutostartStatus::Disabled.is_enabled());
-        assert!(!AutostartStatus::RequiresApproval.is_enabled());
-        assert!(!AutostartStatus::Error("unknown".into()).is_enabled());
     }
 }

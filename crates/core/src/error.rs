@@ -1,4 +1,4 @@
-/// The result type returned by gpui-autostart operations.
+/// The result type returned by autostart-core operations.
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// An error produced while registering or querying an auto-start entry.
@@ -7,10 +7,6 @@ pub enum Error {
     /// The current target does not have an auto-start backend.
     #[error("auto-start is unsupported on this platform")]
     UnsupportedPlatform,
-
-    /// An operation was attempted from a thread other than the creating thread.
-    #[error("auto-start operation must run on the GPUI thread")]
-    WrongThread,
 
     /// The builder settings cannot describe a valid registration.
     #[error("invalid auto-start configuration: {0}")]

@@ -1,0 +1,25 @@
+[package]
+name = "autostart-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Framework-free native auto-start (launch at login) integration"
+
+[dependencies]
+dirs.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-service-management.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+static_assertions.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

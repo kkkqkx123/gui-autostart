@@ -2,30 +2,55 @@
 
 [English](README.md) | 简体中文
 
-# gpui-autostart
+# autostart
 
-Native auto-start (launch at login) integration for
-[GPUI](https://github.com/zed-industries/zed) applications.
+Native auto-start (launch at login) integration, split into a framework-free
+core and thin host adapters.
 
 - Registers the application with the platform's native login-item mechanism:
   `SMAppService` (with a `LaunchAgent` fallback) on macOS, the
   `HKCU\...\Run` registry key on Windows, and an XDG autostart `.desktop` file
   on Linux.
-- One API for macOS, Windows and Linux; every operation takes the selected
-  GPUI flavor's `gpui::App`.
-- The `Autostart` handle is not `Send`. Create and use it on the GPUI thread,
+- `autostart-core`: no UI framework dependency. Any Rust program (a bare CLI,
+  a background service, or an app built on any desktop framework) uses it
+  directly; its handle is `Send + Sync`.
+- `autostart-host-gpui`: the GPUI adapter. It adds the GPUI thread check and
+  takes the selected GPUI flavor's `gpui::App` on every operation. The
+  `Autostart` handle is not `Send`: create and use it on the GPUI thread,
   like every other handle into application state.
 
 ## Usage
 
+Framework-free (any Rust program):
+
 ```toml
 [dependencies]
-gpui-kit = "0.8"
-gpui-autostart = { version = "0.1", default-features = false, features = ["gpui-kit"] }
+autostart-core = "0.1"
 ```
 
 ```rust
-use gpui_autostart::Autostart;
+use autostart_core::Autostart;
+
+let autostart = Autostart::builder()
+    .with_app_name("Mail")
+    .with_args(["--minimized"])
+    .build()?;
+
+if !autostart.is_enabled()? {
+    autostart.enable()?;
+}
+```
+
+GPUI application:
+
+```toml
+[dependencies]
+gpui-kit = "0.8"
+autostart-host-gpui = { version = "0.1", default-features = false, features = ["gpui-kit"] }
+```
+
+```rust
+use autostart_host_gpui::Autostart;
 
 let autostart = Autostart::builder()
     .with_app_name("Mail")
@@ -43,17 +68,17 @@ name, the `LaunchAgent` label). The executable defaults to
 idempotent: `enable` refreshes the registration with the current settings, and
 `disable` succeeds when nothing is registered.
 
-## Selecting a GPUI flavor
+## Selecting a GPUI flavor (host crate only)
 
 | feature | GPUI flavor |
 | --- | --- |
-| `gpui` (default) | upstream GPUI (Zed) |
-| `gpui-kit` | GPUI Kit (`gpui-pre`) |
-| `gpui-ce` | GPUI Community Edition |
+| `gpui-kit` (default) | GPUI Kit (`gpui-pre`) |
+| `gpui-fast` | GPUI Fast |
 
 Disable default features and enable exactly one. The flavor must match the GPUI
 the application itself builds against, because every operation takes that
-flavor's `gpui::App`.
+flavor's `gpui::App`. `autostart-core` has no flavor: it depends on no UI
+framework at all.
 
 ## Platform mechanisms
 
