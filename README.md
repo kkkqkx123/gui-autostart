@@ -104,7 +104,9 @@ a custom executable path or extra arguments; the `LaunchAgent` fallback stores
   approval states, group policies, and security software can prevent the
   launch without touching the `Run` key.
 - **Linux**: the status reflects the `.desktop` file's own disable keys
-  (`Hidden`, `X-GNOME-Autostart-enabled`). Display conditions and switches
+  (`Hidden`, `X-GNOME-Autostart-enabled`) and its `TryExec` target: a
+  missing or non-executable target reports disabled, entries without the
+  field keep prior semantics. Display conditions and switches
   the desktop environment owns outside the entry are not tracked.
 
 ## Example

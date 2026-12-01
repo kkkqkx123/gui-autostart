@@ -76,7 +76,7 @@ if !autostart.is_enabled(cx)? {
 
 - **macOS**：`AutostartStatus::RequiresApproval` 表示注册存在但用户尚未批准该登录项；请引导用户前往 系统设置 → 通用 → 登录项。`SMAppService` 要求应用经过代码签名，注册的是主应用包，不消费自定义可执行路径与额外参数；`LaunchAgent` 回退才会存储它们。请在主线程调用（GPUI 适配层已保证）。两种路径都在下次登录生效。`LaunchAgent` 回退（在 `SMAppService` 不可用时使用）只写入 plist 并让系统在下次登录时加载，不会运行 `launchctl`。
 - **Windows**：状态仅反映 `Run` 注册表值。启动批准状态、组策略和安全软件可以在不触碰 `Run` 键的情况下阻止启动。
-- **Linux**：状态反映 `.desktop` 文件自身的禁用键（`Hidden`、`X-GNOME-Autostart-enabled`）。显示条件与桌面环境在条目之外拥有的开关不会被跟踪。
+- **Linux**：状态反映 `.desktop` 文件自身的禁用键（`Hidden`、`X-GNOME-Autostart-enabled`）与其 `TryExec` 目标：目标缺失或不可执行即报不存在，无该字段的老条目保持原语义。显示条件与桌面环境在条目之外拥有的开关不会被跟踪。
 
 ## 示例
 

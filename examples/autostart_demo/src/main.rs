@@ -132,12 +132,12 @@ fn assert_platform_footprint(
     #[cfg(target_os = "windows")]
     {
         let _ = status;
-        let value = raw_run_value(APP_NAME);
+        let value = raw_run_value(registration_id);
         let contains_exe = value
             .as_deref()
             .map(|v| v.contains(exe.to_string_lossy().as_ref()))
             .unwrap_or(false);
-        let approval = raw_startup_approved(APP_NAME);
+        let approval = raw_startup_approved(registration_id);
         if approval.is_some() {
             println!("  windows StartupApproved present: launch blocked despite Run value");
         }

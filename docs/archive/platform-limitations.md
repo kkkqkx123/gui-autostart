@@ -9,7 +9,8 @@ The core registers the current application with the native login-item
 mechanism: an XDG autostart `.desktop` file on Linux, the `HKCU\...\Run`
 registry value on Windows, and `SMAppService` with a `LaunchAgent` fallback
 on macOS. `status` reports whether a registration exists, not whether the
-stored executable and arguments still match the current configuration.
+stored arguments still match the current configuration; on Linux a
+`TryExec` target without an installed executable reports disabled.
 `enable` refreshes the stored entry. The stored identifier follows each
 platform's own naming habit, so the same application name maps to different
 stored keys per platform.
@@ -24,10 +25,13 @@ else. Consequences that cannot be engineered away inside this crate:
   Tiling compositors without an autostart runner, containers, and headless
   servers accept the file and never launch it.
 - `Hidden=true` removes the entry and `X-GNOME-Autostart-enabled=false`
-  disables it; both are read from the `[Desktop Entry]` group. Display
-  conditions and desktop-specific switches outside the entry
-  (`OnlyShowIn`, `NotShowIn`, `TryExec`, `NoDisplay`, DBus activation) are
-  not tracked, so `status` can report enabled while the desktop skips it.
+  disables it; both are read from the `[Desktop Entry]` group. Generated
+  entries carry `TryExec` naming the installed executable, and a missing
+  or non-executable target reports disabled; entries without the field
+  keep prior semantics. Remaining display conditions outside the entry
+  (`OnlyShowIn`, `NotShowIn`, `NoDisplay`, DBus activation) are
+  not tracked, so `status` can still report enabled while the desktop
+  skips it for those reasons.
 - Rewriting the entry refreshes it unconditionally. A user disable done by
   flipping the in-file keys is overwritten by the next `enable`.
 - Two different application names can sanitize to the same file identifier;
@@ -84,6 +88,7 @@ through `SMAppService`; on older systems it writes
 | Environment | Expect |
 | ----------- | ------ |
 | Linux GNOME/KDE, XDG autostart supported | file written, parsed back enabled, launch at next login |
+| Linux executable deleted or non-executable | `Disabled` via `TryExec`, desktop skips it |
 | Linux headless / no config dir | `NativeMessage(cannot resolve …)` or disabled on missing dir, app runs |
 | Windows normal user | value written, raw read matches, launch at next login |
 | Windows Task Manager disabled | value present, probe reports approval-blocked, system does not launch |

@@ -189,6 +189,13 @@ mod tests {
 
     #[test]
     fn test_autostart_builder() {
+        // Each platform needs its own absolute-path shape; a Unix path is
+        // drive-relative on Windows and correctly rejected there.
+        #[cfg(windows)]
+        const ABS_EXE: &str = r"C:\opt\mail\mail";
+        #[cfg(not(windows))]
+        const ABS_EXE: &str = "/opt/mail/mail";
+
         let builder = Autostart::builder();
         assert!(builder.app_name().is_none());
         assert!(builder.exe_path().is_none());
@@ -196,15 +203,15 @@ mod tests {
 
         let builder = Autostart::builder()
             .with_app_name("Mail")
-            .with_exe_path("/opt/mail/mail")
+            .with_exe_path(ABS_EXE)
             .with_args(["--minimized", "--hidden"]);
         assert_eq!(builder.app_name(), Some("Mail"));
-        assert_eq!(builder.exe_path(), Some(Path::new("/opt/mail/mail")));
+        assert_eq!(builder.exe_path(), Some(Path::new(ABS_EXE)));
         assert_eq!(builder.args(), ["--minimized", "--hidden"]);
 
         let autostart = builder.build().unwrap();
         assert_eq!(autostart.config.app_name, "Mail");
-        assert_eq!(autostart.config.exe_path, Path::new("/opt/mail/mail"));
+        assert_eq!(autostart.config.exe_path, Path::new(ABS_EXE));
         assert_eq!(autostart.config.args, ["--minimized", "--hidden"]);
     }
 
@@ -220,8 +227,13 @@ mod tests {
 
     #[test]
     fn test_autostart_registration_id() {
-        // The identifier is sanitized per platform: separators become `-`.
+        // The identifier follows each platform's naming habit: separators
+        // become `-` on Linux and macOS, while Windows keeps the value
+        // name verbatim.
         let autostart = Autostart::builder().with_app_name("Mail Client").build().unwrap();
+        #[cfg(windows)]
+        assert_eq!(autostart.registration_id(), "Mail Client");
+        #[cfg(not(windows))]
         assert_eq!(autostart.registration_id(), "Mail-Client");
 
         // Names that need no sanitizing pass through unchanged.

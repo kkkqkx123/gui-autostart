@@ -1,5 +1,6 @@
 use std::{
     fs, io,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -10,8 +11,9 @@ use crate::{
 
 /// Registers auto-start entries through the XDG autostart directory.
 ///
-/// Status reflects the stored entry's own disable keys. Display conditions
-/// and desktop-specific switches outside the entry are not tracked.
+/// Status reflects the stored entry's own disable keys and its executable
+/// target. Display conditions and desktop-specific switches outside the
+/// entry are not tracked.
 #[derive(Clone)]
 pub(crate) struct LinuxAutostart;
 
@@ -69,13 +71,15 @@ fn entry_status(dir: &Path, config: &AutostartConfig) -> Result<AutostartStatus>
 
 /// Reports whether a `.desktop` entry actually launches the application.
 ///
-/// A present file is not enough: `Hidden=true` removes the entry and
-/// `X-GNOME-Autostart-enabled=false` disables it, so both keys are read from
+/// A present file is not enough: `Hidden=true` removes the entry,
+/// `X-GNOME-Autostart-enabled=false` disables it, and a `TryExec` target
+/// without an installed executable is skipped, so these keys are read from
 /// the `[Desktop Entry]` group.
 fn desktop_entry_status(contents: &str) -> AutostartStatus {
     let mut in_main_group = false;
     let mut hidden: Option<bool> = None;
     let mut autostart_enabled: Option<bool> = None;
+    let mut try_exec: Option<String> = None;
     for line in contents.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -93,14 +97,33 @@ fn desktop_entry_status(contents: &str) -> AutostartStatus {
             "X-GNOME-Autostart-enabled" => {
                 autostart_enabled = Some(value.trim() == "true")
             }
+            "TryExec" => try_exec = Some(value.trim().to_owned()),
             _ => {}
         }
     }
     if hidden == Some(true) || autostart_enabled == Some(false) {
-        AutostartStatus::Disabled
-    } else {
-        AutostartStatus::Enabled
+        return AutostartStatus::Disabled;
     }
+    if let Some(target) = try_exec.as_deref().filter(|s| !s.is_empty())
+        && !try_exec_usable(target)
+    {
+        return AutostartStatus::Disabled;
+    }
+    AutostartStatus::Enabled
+}
+
+/// Reports whether a `TryExec` target names an installed executable.
+///
+/// Absolute targets are checked directly; anything else is left to the
+/// desktop, which owns lookup for foreign entries.
+fn try_exec_usable(target: &str) -> bool {
+    if !target.starts_with('/') {
+        return true;
+    }
+    let Ok(metadata) = fs::metadata(target) else {
+        return false;
+    };
+    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
 }
 
 /// Builds the `.desktop` entry stored in the autostart directory.
@@ -115,10 +138,12 @@ fn desktop_entry(config: &AutostartConfig) -> String {
          Type=Application\n\
          Name={}\n\
          Exec={}\n\
+         TryExec={}\n\
          X-GNOME-Autostart-enabled=true\n\
          Hidden=false\n",
         escape_value(&config.app_name),
         exec,
+        config.exe_path.to_string_lossy(),
     )
 }
 
@@ -207,6 +232,7 @@ mod tests {
              Type=Application\n\
              Name=Mail Client\n\
              Exec=\"/opt/mail client/mail\" --minimized \"a\\\"b\" \"\\$HOME\"\n\
+             TryExec=/opt/mail client/mail\n\
              X-GNOME-Autostart-enabled=true\n\
              Hidden=false\n"
         );
@@ -221,8 +247,13 @@ mod tests {
 
     #[test]
     fn test_desktop_entry_status() {
-        // The entry this crate writes stays enabled.
-        let entry = config("Mail", "/opt/mail/mail", &[]);
+        // The entry this crate writes stays enabled while its target exists.
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("mail");
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let exe_path = exe.to_str().unwrap().to_owned();
+        let entry = config("Mail", &exe_path, &[]);
         assert_eq!(
             desktop_entry_status(&desktop_entry(&entry)),
             AutostartStatus::Enabled
@@ -251,6 +282,35 @@ mod tests {
     }
 
     #[test]
+    fn test_desktop_entry_try_exec() {
+        // A missing target disables the entry.
+        let missing = "[Desktop Entry]\nType=Application\nTryExec=/no-such-autostart-exe-9d3f\n";
+        assert_eq!(desktop_entry_status(missing), AutostartStatus::Disabled);
+
+        // A present but non-executable target disables the entry.
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        fs::write(&plain, "x").unwrap();
+        let without_exec = format!(
+            "[Desktop Entry]\nType=Application\nTryExec={}\n",
+            plain.display()
+        );
+        assert_eq!(desktop_entry_status(&without_exec), AutostartStatus::Disabled);
+
+        // An executable target keeps the entry enabled.
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o700)).unwrap();
+        let with_exec = format!(
+            "[Desktop Entry]\nType=Application\nTryExec={}\n",
+            plain.display()
+        );
+        assert_eq!(desktop_entry_status(&with_exec), AutostartStatus::Enabled);
+
+        // A relative target is left to the desktop.
+        let relative = "[Desktop Entry]\nType=Application\nTryExec=mail\n";
+        assert_eq!(desktop_entry_status(relative), AutostartStatus::Enabled);
+    }
+
+    #[test]
     fn test_desktop_file_id() {
         assert_eq!(desktop_file_id("Mail Client"), "Mail-Client");
         assert_eq!(desktop_file_id("com.example.Mail_2"), "com.example.Mail_2");
@@ -260,7 +320,11 @@ mod tests {
     #[test]
     fn test_entry_lifecycle_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
-        let entry = config("Mail", "/opt/mail/mail", &["--minimized"]);
+        let exe = dir.path().join("mail");
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let exe_path = exe.to_str().unwrap().to_owned();
+        let entry = config("Mail", &exe_path, &["--minimized"]);
         assert_eq!(
             entry_status(dir.path(), &entry).unwrap(),
             AutostartStatus::Disabled
@@ -273,7 +337,7 @@ mod tests {
         );
 
         // Enabling again refreshes the entry instead of duplicating it.
-        let refreshed = config("Mail", "/opt/mail/mail", &["--hidden"]);
+        let refreshed = config("Mail", &exe_path, &["--hidden"]);
         write_entry(dir.path(), &refreshed).unwrap();
         assert_eq!(
             entry_status(dir.path(), &refreshed).unwrap(),
