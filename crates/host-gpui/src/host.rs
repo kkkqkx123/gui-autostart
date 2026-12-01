@@ -26,7 +26,8 @@ pub enum Error {
 /// `Autostart` is intentionally not `Send`: the registration and the GPUI
 /// application state it is used from are bound to the thread on which the
 /// handle was built. All platform work forwards to
-/// [`autostart_core::Autostart`].
+/// [`autostart_core::Autostart`]. Using the GPUI thread also keeps macOS
+/// login-item calls on the main thread.
 #[derive(Clone)]
 pub struct Autostart {
     inner: Rc<AutostartInner>,
@@ -46,21 +47,26 @@ pub struct AutostartBuilder {
 
 impl AutostartBuilder {
     /// Sets the name the platform shows for the registration, such as the
-    /// registry value name on Windows or the `.desktop` file name on Linux.
-    /// Required before [`Self::build`].
+    /// registry value name on Windows, the `.desktop` file name on Linux, or
+    /// the `LaunchAgent` label on macOS. Each platform keeps its own naming
+    /// habit, so the stored identifier can differ across systems.
+    /// Required before [`Self::build`]
     pub fn with_app_name(mut self, app_name: impl Into<String>) -> Self {
         self.inner = self.inner.with_app_name(app_name);
         self
     }
 
     /// Sets the executable the platform launches at login. Must be absolute.
-    /// Defaults to `std::env::current_exe()`.
+    /// Defaults to `std::env::current_exe()`. Modern macOS registers the main
+    /// application bundle and does not consume a custom path.
     pub fn with_exe_path(mut self, exe_path: impl Into<PathBuf>) -> Self {
         self.inner = self.inner.with_exe_path(exe_path);
         self
     }
 
     /// Replaces the arguments the platform passes to the executable at login.
+    /// Linux, Windows, and the macOS fallback agent store them; modern macOS
+    /// login items do not consume extra arguments.
     pub fn with_args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.inner = self.inner.with_args(args);
         self
@@ -114,7 +120,11 @@ impl Autostart {
         Ok(())
     }
 
-    /// Returns the state of the registration.
+    /// Returns whether a registration exists.
+    ///
+    /// The result does not compare the stored executable and arguments
+    /// against the current configuration, and it does not track switches the
+    /// desktop or the system owns outside this registration.
     pub fn status(&self, _cx: &mut gpui::App) -> Result<AutostartStatus> {
         self.check_thread()?;
         Ok(self.inner.core.status()?)
@@ -130,7 +140,9 @@ impl Autostart {
     /// The identifier the platform stores this registration under: the
     /// `.desktop` file name (without extension) on Linux, the `LaunchAgent`
     /// label on macOS (`SMAppService` registers the main app bundle and does
-    /// not use it), and the `Run` registry value name on Windows.
+    /// not use it), and the `Run` registry value name on Windows. Linux and
+    /// macOS sanitize the name while Windows keeps it verbatim, so the same
+    /// application name can yield different identifiers per platform.
     pub fn registration_id(&self) -> &str {
         self.inner.core.registration_id()
     }

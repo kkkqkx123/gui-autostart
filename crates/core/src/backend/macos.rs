@@ -14,6 +14,11 @@ use crate::{
 
 /// Registers auto-start entries through `SMAppService`, falling back to a
 /// `LaunchAgent` plist on systems without `SMAppService`.
+///
+/// The system service registers the main application bundle and ignores a
+/// custom executable path and extra arguments; the fallback file stores them.
+/// Callers run on the main thread. The fallback file takes effect at the next
+/// login without invoking the loader.
 #[derive(Clone)]
 pub(crate) struct MacAutostart {
     launch_agent: bool,
@@ -93,15 +98,20 @@ fn service_status(service: &SMAppService) -> SMAppServiceStatus {
 }
 
 /// Maps `SMAppService`'s state onto [`AutostartStatus`].
+///
+/// Known absent states report as disabled; unrecognized states report as an
+/// error instead of silently looking absent.
 fn map_service_status(status: SMAppServiceStatus) -> AutostartStatus {
     if status == SMAppServiceStatus::Enabled {
         AutostartStatus::Enabled
     } else if status == SMAppServiceStatus::RequiresApproval {
         AutostartStatus::RequiresApproval
-    } else {
-        // NotRegistered and NotFound both mean the system has no login item
-        // for this application.
+    } else if status == SMAppServiceStatus::NotRegistered
+        || status == SMAppServiceStatus::NotFound
+    {
         AutostartStatus::Disabled
+    } else {
+        AutostartStatus::Error("unrecognized SMAppService status".to_owned())
     }
 }
 

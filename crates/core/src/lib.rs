@@ -11,6 +11,17 @@
 //! `autostart-host-gpui`, which adds the GPUI thread check and takes the
 //! framework's application handle); they forward to this crate and own no
 //! platform logic themselves.
+//!
+//! Status reports whether a registration exists, not whether its stored
+//! executable and arguments still match the current configuration. Calling
+//! `enable` again refreshes the stored entry.
+//!
+//! The stored identifier follows each platform's own naming habit, so the
+//! same application name maps to different keys on different systems. On
+//! modern macOS the system registers the main application bundle itself and
+//! does not consume a custom executable path or extra arguments; the fallback
+//! agent file does. macOS callers arrange to run on the main thread; the GPUI
+//! adapter already guarantees this for application code.
 
 mod autostart;
 mod backend;

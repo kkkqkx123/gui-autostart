@@ -53,7 +53,7 @@ if !autostart.is_enabled(cx)? {
 }
 ```
 
-`app_name` 是注册项的名称（注册表值名称、`.desktop` 文件名、`LaunchAgent` label）。可执行文件默认取 `std::env::current_exe()`，且必须是绝对路径。`enable` 和 `disable` 是幂等的：`enable` 会以当前设置刷新注册，`disable` 在没有注册项时同样成功。
+`app_name` 是注册项的名称（注册表值名称、`.desktop` 文件名、`LaunchAgent` label）。Linux 与 macOS 会清洗名称，Windows 保留原文，因此同一名称在各平台下的存储键可能不同。可执行文件默认取 `std::env::current_exe()`，且必须是绝对路径。`status` 只报告注册项是否存在，不比对已存可执行路径与参数是否与当前配置一致。`enable` 和 `disable` 是幂等的：`enable` 会以当前设置刷新注册，`disable` 在没有注册项时同样成功。
 
 ## 选择 GPUI flavor（仅 host crate）
 
@@ -74,9 +74,9 @@ if !autostart.is_enabled(cx)? {
 
 ## 平台说明
 
-- **macOS**：`AutostartStatus::RequiresApproval` 表示注册存在但用户尚未批准该登录项；请引导用户前往 系统设置 → 通用 → 登录项。`SMAppService` 要求应用经过代码签名，且注册要到下一次登录才生效。`LaunchAgent` 回退（在 `SMAppService` 不可用时使用）只写入 plist 并让系统在下次登录时加载，不会运行 `launchctl`。
-- **Windows**：状态仅反映注册表项。组策略和安全软件可以在不触碰 `Run` 键的情况下阻止启动项。
-- **Linux**：状态即 `.desktop` 文件是否存在。从桌面环境自身设置中再次禁用该条目不会被跟踪。
+- **macOS**：`AutostartStatus::RequiresApproval` 表示注册存在但用户尚未批准该登录项；请引导用户前往 系统设置 → 通用 → 登录项。`SMAppService` 要求应用经过代码签名，注册的是主应用包，不消费自定义可执行路径与额外参数；`LaunchAgent` 回退才会存储它们。请在主线程调用（GPUI 适配层已保证）。两种路径都在下次登录生效。`LaunchAgent` 回退（在 `SMAppService` 不可用时使用）只写入 plist 并让系统在下次登录时加载，不会运行 `launchctl`。
+- **Windows**：状态仅反映 `Run` 注册表值。启动批准状态、组策略和安全软件可以在不触碰 `Run` 键的情况下阻止启动。
+- **Linux**：状态反映 `.desktop` 文件自身的禁用键（`Hidden`、`X-GNOME-Autostart-enabled`）。显示条件与桌面环境在条目之外拥有的开关不会被跟踪。
 
 ## 示例
 

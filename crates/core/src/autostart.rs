@@ -11,11 +11,16 @@ pub(crate) struct AutostartConfig {
 }
 
 /// The state of the current platform's auto-start registration.
+///
+/// The state reports whether a registration exists, not whether the stored
+/// executable and arguments still match the current configuration. A changed
+/// configuration reports the previous state until `enable` refreshes it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AutostartStatus {
     /// No auto-start registration exists.
     Disabled,
-    /// The application is registered and launches at login.
+    /// A registration exists. Desktop settings, approval states, or system
+    /// policies outside this crate can still prevent the actual launch.
     Enabled,
     /// macOS: registered, but the user has not approved the login item in
     /// System Settings yet.
@@ -40,7 +45,8 @@ impl AutostartStatus {
 /// The handle carries no thread affinity: every operation only touches the
 /// platform registry or the filesystem, so it is `Send + Sync` and usable
 /// from any thread. Framework adapters add their own thread check on top
-/// when the host framework requires it.
+/// when the host framework requires it. macOS expects login-item calls on
+/// the main thread, so bare callers arrange that themselves.
 #[derive(Clone)]
 pub struct Autostart {
     config: AutostartConfig,
@@ -61,7 +67,9 @@ pub struct AutostartBuilder {
 
 impl AutostartBuilder {
     /// Sets the name the platform shows for the registration, such as the
-    /// registry value name on Windows or the `.desktop` file name on Linux.
+    /// registry value name on Windows, the `.desktop` file name on Linux, or
+    /// the `LaunchAgent` label on macOS. Each platform keeps its own naming
+    /// habit, so the stored identifier can differ across systems.
     /// Required before [`Self::build`].
     pub fn with_app_name(mut self, app_name: impl Into<String>) -> Self {
         self.app_name = Some(app_name.into());
@@ -69,13 +77,16 @@ impl AutostartBuilder {
     }
 
     /// Sets the executable the platform launches at login. Must be absolute.
-    /// Defaults to `std::env::current_exe()`.
+    /// Defaults to `std::env::current_exe()`. Modern macOS registers the main
+    /// application bundle and does not consume a custom path.
     pub fn with_exe_path(mut self, exe_path: impl Into<PathBuf>) -> Self {
         self.exe_path = Some(exe_path.into());
         self
     }
 
     /// Replaces the arguments the platform passes to the executable at login.
+    /// Linux, Windows, and the macOS fallback agent store them; modern macOS
+    /// login items do not consume extra arguments.
     pub fn with_args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.args = args.into_iter().map(Into::into).collect();
         self
@@ -143,7 +154,11 @@ impl Autostart {
         self.backend.disable(&self.config)
     }
 
-    /// Returns the state of the registration.
+    /// Returns whether a registration exists.
+    ///
+    /// The result does not compare the stored executable and arguments
+    /// against the current configuration, and it does not track switches the
+    /// desktop or the system owns outside this registration.
     pub fn status(&self) -> Result<AutostartStatus> {
         self.backend.status(&self.config)
     }
@@ -158,7 +173,9 @@ impl Autostart {
     /// The identifier the platform stores this registration under: the
     /// `.desktop` file name (without extension) on Linux, the `LaunchAgent`
     /// label on macOS (`SMAppService` registers the main app bundle and does
-    /// not use it), and the `Run` registry value name on Windows.
+    /// not use it), and the `Run` registry value name on Windows. Linux and
+    /// macOS sanitize the name while Windows keeps it verbatim, so the same
+    /// application name can yield different identifiers per platform.
     pub fn registration_id(&self) -> &str {
         &self.registration_id
     }

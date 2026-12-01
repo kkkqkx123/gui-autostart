@@ -9,6 +9,9 @@ use crate::{
 };
 
 /// Registers auto-start entries through the XDG autostart directory.
+///
+/// Status reflects the stored entry's own disable keys. Display conditions
+/// and desktop-specific switches outside the entry are not tracked.
 #[derive(Clone)]
 pub(crate) struct LinuxAutostart;
 
@@ -55,12 +58,13 @@ fn remove_entry(dir: &Path, config: &AutostartConfig) -> Result<()> {
 }
 
 fn entry_status(dir: &Path, config: &AutostartConfig) -> Result<AutostartStatus> {
-    let path = entry_path(dir, config);
-    if !path.try_exists().map_err(Error::native)? {
-        return Ok(AutostartStatus::Disabled);
+    match fs::read_to_string(entry_path(dir, config)) {
+        Ok(contents) => Ok(desktop_entry_status(&contents)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(AutostartStatus::Disabled)
+        }
+        Err(error) => Err(Error::native(error)),
     }
-    let contents = fs::read_to_string(path).map_err(Error::native)?;
-    Ok(desktop_entry_status(&contents))
 }
 
 /// Reports whether a `.desktop` entry actually launches the application.
@@ -288,5 +292,16 @@ mod tests {
         );
         // Disabling again is not an error.
         remove_entry(dir.path(), &refreshed).unwrap();
+    }
+
+    #[test]
+    fn test_entry_status_missing_dir_is_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-dir");
+        let entry = config("Mail", "/opt/mail/mail", &[]);
+        assert_eq!(
+            entry_status(&missing, &entry).unwrap(),
+            AutostartStatus::Disabled
+        );
     }
 }

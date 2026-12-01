@@ -2,8 +2,9 @@ use windows::{
     Win32::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR},
         System::Registry::{
-            HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ,
-            RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+            HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
+            REG_SAM_FLAGS, REG_SZ, RegCloseKey, RegCreateKeyExW,
+            RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
         },
     },
     core::PCWSTR,
@@ -19,6 +20,9 @@ use crate::{
 const RUN_SUBKEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 /// Registers auto-start entries in the `HKCU\...\Run` registry key.
+///
+/// Status reflects that key only. Approval states, policies, and security
+/// software outside the key can still prevent the actual launch.
 #[derive(Clone)]
 pub(crate) struct WindowsAutostart;
 
@@ -28,24 +32,34 @@ impl WindowsAutostart {
     }
 
     pub(crate) fn enable(&self, config: &AutostartConfig) -> Result<()> {
-        with_run_key(KEY_SET_VALUE | KEY_QUERY_VALUE, |key| {
-            set_value(key, &config.app_name, &command_line(config))
-        })
+        with_run_key_create(|key| set_value(key, &config.app_name, &command_line(config)))
     }
 
     pub(crate) fn disable(&self, config: &AutostartConfig) -> Result<()> {
-        with_run_key(KEY_SET_VALUE | KEY_QUERY_VALUE, |key| {
-            delete_value(key, &config.app_name)
-        })
+        with_run_key(
+            KEY_SET_VALUE | KEY_QUERY_VALUE,
+            || Ok(()),
+            |key| delete_value(key, &config.app_name),
+        )
     }
 
     pub(crate) fn status(&self, config: &AutostartConfig) -> Result<AutostartStatus> {
-        with_run_key(KEY_QUERY_VALUE, |key| value_status(key, &config.app_name))
+        with_run_key(
+            KEY_QUERY_VALUE,
+            || Ok(AutostartStatus::Disabled),
+            |key| value_status(key, &config.app_name),
+        )
     }
 }
 
 /// Opens the `Run` key with `access`, hands it to `body`, and closes it again.
-fn with_run_key<T>(access: REG_SAM_FLAGS, body: impl FnOnce(HKEY) -> Result<T>) -> Result<T> {
+///
+/// A missing key reports through `absent` so queries stay idempotent.
+fn with_run_key<T>(
+    access: REG_SAM_FLAGS,
+    absent: impl FnOnce() -> Result<T>,
+    body: impl FnOnce(HKEY) -> Result<T>,
+) -> Result<T> {
     let subkey = wide(RUN_SUBKEY);
     let mut key = HKEY::default();
     // SAFETY: `subkey` is a NUL-terminated string and `key` receives the opened
@@ -60,11 +74,56 @@ fn with_run_key<T>(access: REG_SAM_FLAGS, body: impl FnOnce(HKEY) -> Result<T>) 
         )
     };
     if opened != ERROR_SUCCESS {
+        if opened == ERROR_FILE_NOT_FOUND {
+            return absent();
+        }
         return Err(registry_error("RegOpenKeyExW", opened));
     }
 
     let result = body(key);
     // SAFETY: `key` was opened above and is not used afterwards.
+    unsafe { RegCloseKey(key) };
+    result
+}
+
+/// Opens the `Run` key, creating it when absent, hands it to `body`, and closes
+/// it again. Creation keeps `enable` idempotent on sandboxes without the key.
+fn with_run_key_create(body: impl FnOnce(HKEY) -> Result<()>) -> Result<()> {
+    let subkey = wide(RUN_SUBKEY);
+    let mut key = HKEY::default();
+    // SAFETY: `subkey` is a NUL-terminated string and `key` receives the opened
+    // or created handle, which is closed below.
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            None,
+            KEY_SET_VALUE | KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if opened == ERROR_FILE_NOT_FOUND {
+        let created = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE | KEY_QUERY_VALUE,
+                None,
+                &mut key,
+                None,
+            )
+        };
+        if created != ERROR_SUCCESS {
+            return Err(registry_error("RegCreateKeyExW", created));
+        }
+    } else if opened != ERROR_SUCCESS {
+        return Err(registry_error("RegOpenKeyExW", opened));
+    }
+    let result = body(key);
+    // SAFETY: `key` was opened or created above and is not used afterwards.
     unsafe { RegCloseKey(key) };
     result
 }
@@ -194,10 +253,11 @@ fn wide_bytes(value: &str) -> Vec<u8> {
     bytes
 }
 
-/// Wraps a failed registry call with the system's message for its code.
+/// Wraps a failed registry call with its code and the system's message.
 fn registry_error(api: &str, status: WIN32_ERROR) -> Error {
     Error::native_message(format!(
-        "{api} failed: {}",
+        "{api} failed (0x{:08X}): {}",
+        status.0,
         std::io::Error::from_raw_os_error(status.0 as i32)
     ))
 }

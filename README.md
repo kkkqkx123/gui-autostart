@@ -61,10 +61,13 @@ if !autostart.is_enabled(cx)? {
 ```
 
 `app_name` names the registration (the registry value name, the `.desktop` file
-name, the `LaunchAgent` label). The executable defaults to
-`std::env::current_exe()` and must be absolute. `enable` and `disable` are
-idempotent: `enable` refreshes the registration with the current settings, and
-`disable` succeeds when nothing is registered.
+name, the `LaunchAgent` label). Linux and macOS sanitize the name while
+Windows keeps it verbatim, so the same name can map to different stored keys
+per platform. The executable defaults to `std::env::current_exe()` and must
+be absolute. `status` reports whether a registration exists, not whether the
+stored executable and arguments still match the current configuration.
+`enable` and `disable` are idempotent: `enable` refreshes the registration
+with the current settings, and `disable` succeeds when nothing is registered.
 
 ## Selecting a GPUI flavor (host crate only)
 
@@ -91,14 +94,18 @@ framework at all.
 - **macOS**: `AutostartStatus::RequiresApproval` means the registration exists
   but the user has not approved the login item yet; guide them to
   System Settings → General → Login Items. `SMAppService` requires a
-  code-signed application, and the registration only takes effect at the next
-  login. The `LaunchAgent` fallback (used when `SMAppService` is unavailable)
-  writes the plist and lets the system load it at the next login; it does not
-  run `launchctl`.
-- **Windows**: the status reflects the registry entry only. Group policies and
-  security software can block startup entries without touching the `Run` key.
-- **Linux**: the status is the existence of the `.desktop` file. Disabling the
-  entry again from the desktop environment's own settings is not tracked.
+  code-signed application, registers the main application bundle, and ignores
+a custom executable path or extra arguments; the `LaunchAgent` fallback stores
+  them. Call on the main thread (the GPUI adapter already does). Both paths
+  take effect at the next login. The `LaunchAgent` fallback (used when
+  `SMAppService` is unavailable) writes the plist and lets the system load it
+  at the next login; it does not run `launchctl`.
+- **Windows**: the status reflects the `Run` registry value only. Startup
+  approval states, group policies, and security software can prevent the
+  launch without touching the `Run` key.
+- **Linux**: the status reflects the `.desktop` file's own disable keys
+  (`Hidden`, `X-GNOME-Autostart-enabled`). Display conditions and switches
+  the desktop environment owns outside the entry are not tracked.
 
 ## Example
 

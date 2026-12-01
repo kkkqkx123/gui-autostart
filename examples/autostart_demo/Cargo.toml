@@ -11,6 +11,7 @@ description = "Windowless CLI demonstrating autostart-host-gpui: status, enable,
 # features below select one GPUI for both.
 gpui-kit = { version = "0.8", default-features = false }
 autostart-host-gpui = { path = "../../crates/host-gpui", default-features = false }
+autostart-core = { path = "../../crates/core" }
 anyhow = "1"
 dirs = "7"
 

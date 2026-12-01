@@ -11,7 +11,10 @@
 //! selecting the alternative. The selected flavor must be the same GPUI the
 //! application itself builds against.
 //!
-//! `Autostart` is not `Send`: create it and call it on the GPUI thread.
+//! `Autostart` is not `Send`: create it and call it on the GPUI thread. The
+//! GPUI thread is the main thread, which also satisfies the macOS login-item
+//! threading expectation. Bare command-line tools without GPUI use
+//! `autostart-core` directly and arrange the main thread themselves.
 
 #[cfg(all(feature = "gpui-kit", feature = "gpui-fast"))]
 compile_error!(

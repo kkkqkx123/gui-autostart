@@ -39,6 +39,7 @@ objc2-service-management = { version = "0.3.2", default-features = false, featur
 ] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Registry",
 ] }
 
