@@ -1,5 +1,3 @@
-> 本项目基于 [longbridge/gpui-autostart](https://github.com/longbridge/gpui-autostart) 修改。
-
 [English](README.md) | 简体中文
 
 # autostart
