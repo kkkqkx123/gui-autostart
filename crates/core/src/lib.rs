@@ -27,5 +27,5 @@ mod autostart;
 mod backend;
 mod error;
 
-pub use autostart::{Autostart, AutostartBuilder, AutostartStatus};
+pub use autostart::{Autostart, AutostartBuilder, AutostartStatus, RegistrationMechanism, ScheduledTaskOptions};
 pub use error::{Error, Result};

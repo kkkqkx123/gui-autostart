@@ -14,6 +14,9 @@ autostart-core = { path = "crates/core", version = "0.1.0" }
 autostart-host-gpui = { path = "crates/host-gpui", version = "0.1.0" }
 dirs = "7"
 thiserror = "2"
+# Optional dependency of the `flatpak-portal` feature; only resolved when
+# that feature is enabled.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 static_assertions = "1.1"
 tempfile = "3"
 
@@ -41,6 +44,10 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Registry",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
 ] }
 
 [workspace.lints.rust]

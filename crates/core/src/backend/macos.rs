@@ -228,11 +228,11 @@ mod tests {
     use super::*;
 
     fn config(app_name: &str, exe_path: &str, args: &[&str]) -> AutostartConfig {
-        AutostartConfig {
-            app_name: app_name.to_owned(),
-            exe_path: exe_path.into(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        }
+        AutostartConfig::native(
+            app_name.to_owned(),
+            exe_path.into(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        )
     }
 
     #[test]

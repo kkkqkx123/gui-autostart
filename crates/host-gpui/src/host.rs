@@ -28,6 +28,13 @@ pub enum Error {
 /// handle was built. All platform work forwards to
 /// [`autostart_core::Autostart`]. Using the GPUI thread also keeps macOS
 /// login-item calls on the main thread.
+///
+/// Every operation takes `&mut gpui::App` even where it is unused: the
+/// parameter keeps the handle on the GPUI main thread by construction (the
+/// caller needs the application there anyway) and keeps the host API uniform
+/// with the other handles into application state. Bare `autostart-core`
+/// callers get a thread-free API instead and arrange the main thread
+/// themselves — that is the choice between the two layers.
 #[derive(Clone)]
 pub struct Autostart {
     inner: Rc<AutostartInner>,
@@ -70,6 +77,36 @@ impl AutostartBuilder {
     pub fn with_args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.inner = self.inner.with_args(args);
         self
+    }
+
+    /// Selects the registration mechanism. Defaults to
+    /// [`autostart_core::RegistrationMechanism::Native`]. Mechanisms
+    /// unavailable on the current platform are rejected by [`Self::build`].
+    pub fn with_mechanism(
+        mut self,
+        mechanism: autostart_core::RegistrationMechanism,
+    ) -> Self {
+        self.inner = self.inner.with_mechanism(mechanism);
+        self
+    }
+
+    /// Sets the Windows `ScheduledTask` mechanism options.
+    pub fn with_scheduled_task_options(
+        mut self,
+        options: autostart_core::ScheduledTaskOptions,
+    ) -> Self {
+        self.inner = self.inner.with_scheduled_task_options(options);
+        self
+    }
+
+    /// The configured registration mechanism.
+    pub fn mechanism(&self) -> &autostart_core::RegistrationMechanism {
+        self.inner.mechanism()
+    }
+
+    /// The configured `ScheduledTask` mechanism options, if any.
+    pub fn scheduled_task_options(&self) -> Option<&autostart_core::ScheduledTaskOptions> {
+        self.inner.scheduled_task_options()
     }
 
     /// The configured application name.
@@ -164,6 +201,13 @@ mod tests {
 
     #[test]
     fn test_autostart_builder() {
+        // Each platform needs its own absolute-path shape; a Unix path is
+        // drive-relative on Windows and correctly rejected there.
+        #[cfg(windows)]
+        const ABS_EXE: &str = r"C:\opt\mail\mail";
+        #[cfg(not(windows))]
+        const ABS_EXE: &str = "/opt/mail/mail";
+
         let builder = Autostart::builder();
         assert!(builder.app_name().is_none());
         assert!(builder.exe_path().is_none());
@@ -171,10 +215,10 @@ mod tests {
 
         let builder = Autostart::builder()
             .with_app_name("Mail")
-            .with_exe_path("/opt/mail/mail")
+            .with_exe_path(ABS_EXE)
             .with_args(["--minimized", "--hidden"]);
         assert_eq!(builder.app_name(), Some("Mail"));
-        assert_eq!(builder.exe_path(), Some(Path::new("/opt/mail/mail")));
+        assert_eq!(builder.exe_path(), Some(Path::new(ABS_EXE)));
         assert_eq!(builder.args(), ["--minimized", "--hidden"]);
 
         let autostart = builder.build().unwrap();
@@ -209,8 +253,13 @@ mod tests {
 
     #[test]
     fn test_autostart_registration_id() {
-        // The identifier is sanitized per platform: separators become `-`.
+        // The identifier follows each platform's naming habit: separators
+        // become `-` on Linux and macOS, while Windows keeps the value
+        // name verbatim.
         let autostart = Autostart::builder().with_app_name("Mail Client").build().unwrap();
+        #[cfg(windows)]
+        assert_eq!(autostart.registration_id(), "Mail Client");
+        #[cfg(not(windows))]
         assert_eq!(autostart.registration_id(), "Mail-Client");
 
         // Names that need no sanitizing pass through unchanged.

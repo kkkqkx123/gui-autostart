@@ -12,7 +12,7 @@ use windows::{
 
 use crate::{
     Error, Result,
-    autostart::{AutostartConfig, AutostartStatus},
+    autostart::{AutostartConfig, AutostartStatus, RegistrationMechanism},
 };
 
 /// The current user's `Run` key. Its values are command lines that Windows
@@ -32,23 +32,43 @@ impl WindowsAutostart {
     }
 
     pub(crate) fn enable(&self, config: &AutostartConfig) -> Result<()> {
-        with_run_key_create(|key| set_value(key, &config.app_name, &command_line(config)))
+        match config.mechanism {
+            RegistrationMechanism::Native => {
+                with_run_key_create(|key| set_value(key, &config.app_name, &command_line(config)))
+            }
+            RegistrationMechanism::ScheduledTask => scheduled_task::enable(config),
+            RegistrationMechanism::SystemdUserUnit => Err(Error::InvalidConfig(
+                "the systemd-user-unit mechanism is not supported on Windows".to_owned(),
+            )),
+        }
     }
 
     pub(crate) fn disable(&self, config: &AutostartConfig) -> Result<()> {
-        with_run_key(
-            KEY_SET_VALUE | KEY_QUERY_VALUE,
-            || Ok(()),
-            |key| delete_value(key, &config.app_name),
-        )
+        match config.mechanism {
+            RegistrationMechanism::Native => with_run_key(
+                KEY_SET_VALUE | KEY_QUERY_VALUE,
+                || Ok(()),
+                |key| delete_value(key, &config.app_name),
+            ),
+            RegistrationMechanism::ScheduledTask => scheduled_task::disable(config),
+            RegistrationMechanism::SystemdUserUnit => Err(Error::InvalidConfig(
+                "the systemd-user-unit mechanism is not supported on Windows".to_owned(),
+            )),
+        }
     }
 
     pub(crate) fn status(&self, config: &AutostartConfig) -> Result<AutostartStatus> {
-        with_run_key(
-            KEY_QUERY_VALUE,
-            || Ok(AutostartStatus::Disabled),
-            |key| value_status(key, &config.app_name),
-        )
+        match config.mechanism {
+            RegistrationMechanism::Native => with_run_key(
+                KEY_QUERY_VALUE,
+                || Ok(AutostartStatus::Disabled),
+                |key| value_status(key, &config.app_name),
+            ),
+            RegistrationMechanism::ScheduledTask => scheduled_task::status(config),
+            RegistrationMechanism::SystemdUserUnit => Err(Error::InvalidConfig(
+                "the systemd-user-unit mechanism is not supported on Windows".to_owned(),
+            )),
+        }
     }
 }
 
@@ -81,8 +101,9 @@ fn with_run_key<T>(
     }
 
     let result = body(key);
-    // SAFETY: `key` was opened above and is not used afterwards.
-    unsafe { RegCloseKey(key) };
+    // The return value is not actionable: closing a key that was opened
+    // above cannot fail, and the handle is gone either way.
+    let _ = unsafe { RegCloseKey(key) };
     result
 }
 
@@ -124,7 +145,7 @@ fn with_run_key_create(body: impl FnOnce(HKEY) -> Result<()>) -> Result<()> {
     }
     let result = body(key);
     // SAFETY: `key` was opened or created above and is not used afterwards.
-    unsafe { RegCloseKey(key) };
+    let _ = unsafe { RegCloseKey(key) };
     result
 }
 
@@ -262,16 +283,202 @@ fn registry_error(api: &str, status: WIN32_ERROR) -> Error {
     ))
 }
 
+/// The `ScheduledTask` registration mechanism, implemented through the Task
+/// Scheduler COM API. The task runs under a logon trigger; a delay and an
+/// elevated run level come from [`crate::ScheduledTaskOptions`]. Status and
+/// removal reflect the task only, never the stored command line, so the
+/// "no binary parsing" boundary of the native mechanism carries over.
+mod scheduled_task {
+    use windows::core::{BSTR, Interface};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::TaskScheduler::{
+        IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService,
+        TaskScheduler, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN,
+        TASK_RUNLEVEL_HIGHEST, TASK_TRIGGER_LOGON,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+
+    use super::*;
+
+    /// The Task Scheduler root folder, where the registration lives.
+    const TASK_FOLDER: &str = "\\";
+
+    pub(super) fn enable(config: &AutostartConfig) -> Result<()> {
+        with_task_service(|service| {
+            unsafe { register_task(service, config) }
+        })
+    }
+
+    pub(super) fn disable(config: &AutostartConfig) -> Result<()> {
+        with_task_service(|service| {
+            let folder = unsafe { service.GetFolder(&BSTR::from(TASK_FOLDER)) }
+                .map_err(Error::native)?;
+            let deleted = unsafe { folder.DeleteTask(&BSTR::from(task_name(config)), 0) };
+            match deleted {
+                Ok(()) => Ok(()),
+                // An absent task is success, so `disable` stays idempotent.
+                Err(error) if is_not_found(&error) => Ok(()),
+                Err(error) => Err(Error::native(error)),
+            }
+        })
+    }
+
+    pub(super) fn status(config: &AutostartConfig) -> Result<AutostartStatus> {
+        with_task_service(|service| {
+            let folder = unsafe { service.GetFolder(&BSTR::from(TASK_FOLDER)) }
+                .map_err(Error::native)?;
+            let task = unsafe { folder.GetTask(&BSTR::from(task_name(config))) };
+            match task {
+                Ok(task) => {
+                    if unsafe { task.Enabled() }.map_err(Error::native)?.as_bool() {
+                        Ok(AutostartStatus::Enabled)
+                    } else {
+                        Ok(AutostartStatus::Disabled)
+                    }
+                }
+                Err(error) if is_not_found(&error) => Ok(AutostartStatus::Disabled),
+                Err(error) => Err(Error::native(error)),
+            }
+        })
+    }
+
+    /// The task name, kept verbatim like the `Run` value name.
+    fn task_name(config: &AutostartConfig) -> String {
+        config.app_name.clone()
+    }
+
+    /// Initializes COM, connects to the local Task Scheduler service, and
+    /// hands it to `body`. COM is balanced on this thread; the service
+    /// handle is released when `body` returns.
+    fn with_task_service<T>(
+        body: impl FnOnce(&ITaskService) -> Result<T>,
+    ) -> Result<T> {
+        // SAFETY: COM calls are thread-safe; the thread balances every
+        // successful CoInitializeEx with exactly one CoUninitialize.
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if initialized != S_OK && initialized != S_FALSE && initialized != RPC_E_CHANGED_MODE
+            {
+                return Err(Error::native_message(format!(
+                    "CoInitializeEx failed: 0x{:08X}",
+                    initialized.0
+                )));
+            }
+            let result = connect_task_service().and_then(|service| body(&service));
+            if initialized != RPC_E_CHANGED_MODE {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+
+    /// SAFETY: COM is initialized by the caller.
+    unsafe fn connect_task_service() -> Result<ITaskService> {
+        let service: ITaskService =
+            // SAFETY: COM is initialized by the caller.
+            unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+                .map_err(Error::native)?;
+        // The optional server/user/domain/password parameters are all
+        // empty: the service connects to the local machine under the
+        // current user token.
+        // SAFETY: `service` is a valid in-proc COM object.
+        unsafe {
+            service
+                .Connect(
+                    &VARIANT::default(),
+                    &VARIANT::default(),
+                    &VARIANT::default(),
+                    &VARIANT::default(),
+                )
+                .map_err(Error::native)?;
+        }
+        Ok(service)
+    }
+
+    /// SAFETY: COM is initialized by the caller; `service` is connected.
+    unsafe fn register_task(service: &ITaskService, config: &AutostartConfig) -> Result<()> {
+        let definition: ITaskDefinition =
+            // SAFETY: `service` is a connected COM object.
+            unsafe { service.NewTask(0) }.map_err(Error::native)?;
+
+        // Logon trigger, optionally delayed with an ISO 8601 duration.
+        let trigger: ILogonTrigger = unsafe {
+            definition
+                .Triggers()
+                .map_err(Error::native)?
+                .Create(TASK_TRIGGER_LOGON)
+        }
+        .map_err(Error::native)?
+        .cast()
+        .map_err(Error::native)?;
+        if let Some(delay) = config.scheduled_task_options.delay() {
+            let duration = format!("PT{}S", delay.as_secs());
+            unsafe { trigger.SetDelay(&BSTR::from(duration)) }.map_err(Error::native)?;
+        }
+
+        if config.scheduled_task_options.is_elevated() {
+            let principal = unsafe { definition.Principal() }.map_err(Error::native)?;
+            unsafe { principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST) }.map_err(Error::native)?;
+        }
+
+        // The executable path and arguments go into the exec action verbatim
+        // after the same quoting the `Run` value uses.
+        let action: IExecAction = unsafe {
+            definition
+                .Actions()
+                .map_err(Error::native)?
+                .Create(TASK_ACTION_EXEC)
+        }
+        .map_err(Error::native)?
+        .cast()
+        .map_err(Error::native)?;
+        unsafe { action.SetPath(&BSTR::from(config.exe_path.to_string_lossy().as_ref())) }
+            .map_err(Error::native)?;
+        let arguments = config
+            .args
+            .iter()
+            .map(|arg| quote_command_arg(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        unsafe { action.SetArguments(&BSTR::from(arguments)) }.map_err(Error::native)?;
+
+        let folder: ITaskFolder =
+            unsafe { service.GetFolder(&BSTR::from(TASK_FOLDER)) }.map_err(Error::native)?;
+        unsafe {
+            folder.RegisterTaskDefinition(
+                &BSTR::from(task_name(config)),
+                &definition,
+                TASK_CREATE_OR_UPDATE.0,
+                &VARIANT::default(),
+                &VARIANT::default(),
+                TASK_LOGON_INTERACTIVE_TOKEN,
+                &VARIANT::default(),
+            )
+        }
+        .map_err(Error::native)?;
+        Ok(())
+    }
+
+    /// Whether the Task Scheduler reported the task as absent.
+    fn is_not_found(error: &windows::core::Error) -> bool {
+        error.code() == windows::core::HRESULT(ERROR_FILE_NOT_FOUND.0 as i32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn config(app_name: &str, exe_path: &str, args: &[&str]) -> AutostartConfig {
-        AutostartConfig {
-            app_name: app_name.to_owned(),
-            exe_path: exe_path.into(),
-            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-        }
+        AutostartConfig::native(
+            app_name.to_owned(),
+            exe_path.into(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        )
     }
 
     #[test]

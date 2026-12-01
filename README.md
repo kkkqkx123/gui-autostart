@@ -83,11 +83,20 @@ framework at all.
 
 ## Platform mechanisms
 
+`RegistrationMechanism::Native` is each platform's primary path. The other
+mechanisms are opt-in through `AutostartBuilder::with_mechanism` and are
+rejected at `build()` on platforms that do not support them.
+
 | Platform | Mechanism |
 | --- | --- |
-| macOS | `SMAppService` (macOS 13+); `~/Library/LaunchAgents/<label>.plist` otherwise |
-| Windows | `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` registry value |
-| Linux | `$XDG_CONFIG_HOME/autostart/<id>.desktop` |
+| macOS | `SMAppService` (macOS 13+); `~/Library/LaunchAgents/<label>.plist` otherwise (`Native` only) |
+| Windows | `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` registry value (`Native`), or a Task Scheduler task with a logon trigger (`ScheduledTask`) |
+| Linux | `$XDG_CONFIG_HOME/autostart/<id>.desktop` (`Native`), a systemd user unit (`SystemdUserUnit`), or the Flatpak background portal (`FlatpakPortal`, behind the `flatpak-portal` feature) |
+
+`ScheduledTask` accepts `ScheduledTaskOptions` (through
+`with_scheduled_task_options`): a logon delay and an elevated run level.
+Registering an elevated task from a non-admin process still succeeds; the
+launch then needs the user's approval at logon.
 
 ## Platform notes
 
@@ -95,19 +104,40 @@ framework at all.
   but the user has not approved the login item yet; guide them to
   System Settings → General → Login Items. `SMAppService` requires a
   code-signed application, registers the main application bundle, and ignores
-a custom executable path or extra arguments; the `LaunchAgent` fallback stores
+  a custom executable path or extra arguments; the `LaunchAgent` fallback stores
   them. Call on the main thread (the GPUI adapter already does). Both paths
   take effect at the next login. The `LaunchAgent` fallback (used when
   `SMAppService` is unavailable) writes the plist and lets the system load it
-  at the next login; it does not run `launchctl`.
+  at the next login; it does not run `launchctl`. An app that needs launch
+  arguments under `SMAppService` wraps them in a small launcher script or
+  binary and registers that — the library does not assemble launchers. Managed
+  profiles (MDM) can block login items entirely while the registration still
+  reports as present.
 - **Windows**: the status reflects the `Run` registry value only. Startup
   approval states, group policies, and security software can prevent the
-  launch without touching the `Run` key.
+  launch without touching the `Run` key. Startup-folder shortcuts are not
+  registered here; the `autostart_demo` probe reports them read-only and never
+  parses the undocumented `StartupApproved` blob beyond its presence.
 - **Linux**: the status reflects the `.desktop` file's own disable keys
   (`Hidden`, `X-GNOME-Autostart-enabled`) and its `TryExec` target: a
   missing or non-executable target reports disabled, entries without the
   field keep prior semantics. Display conditions and switches
-  the desktop environment owns outside the entry are not tracked.
+  the desktop environment owns outside the entry are not tracked. A session
+  without an autostart runner (tiling compositors, containers, headless
+  servers) accepts the entry but never launches it.
+- **systemd user unit (Linux)**: writes
+  `~/.config/systemd/user/<id>.service` and enables it through
+  `systemctl --user`. The unit name matches the `.desktop` file name, so the
+  two mechanisms address the same identifier. Without a systemd user session
+  (`systemctl` missing or no `XDG_RUNTIME_DIR`) the operation reports an
+  error instead of silently succeeding. Status reads the unit file plus
+  `systemctl --user is-enabled`.
+- **Flatpak portal (Linux, `flatpak-portal` feature)**: requests the
+  `org.freedesktop.portal.Background` autostart inside a Flatpak sandbox
+  (`/.flatpak-info` required). Disable re-requests with `autostart=false`;
+  the portal has no dedicated revoke. Status is not queryable through the
+  portal and reports an error instead of a misleading state. Only the main
+  command reaches the portal; sandbox visibility is the portal's decision.
 
 ## Example
 
@@ -117,6 +147,13 @@ A windowless CLI that enables, disables and reports the registration:
 cargo run -p autostart_demo -- status
 cargo run -p autostart_demo -- enable
 cargo run -p autostart_demo -- disable
+# Round trip: enable → assert the platform footprint → disable → assert clean
+cargo run -p autostart_demo -- verify
+# The same round trip through an opt-in mechanism
+cargo run -p autostart_demo -- verify --mechanism systemd-user-unit   # Linux
+cargo run -p autostart_demo -- verify --mechanism scheduled-task      # Windows
+# Read-only environment and footprint report; changes no registration
+cargo run -p autostart_demo -- probe
 ```
 
 ## License

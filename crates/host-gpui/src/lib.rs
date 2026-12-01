@@ -31,5 +31,5 @@ extern crate gpui_fast_backend as gpui;
 
 mod host;
 
-pub use autostart_core::AutostartStatus;
+pub use autostart_core::{AutostartStatus, RegistrationMechanism, ScheduledTaskOptions};
 pub use host::{Autostart, AutostartBuilder, Error, Result};

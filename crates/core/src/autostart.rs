@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::{Error, Result, backend::{self, PlatformAutostart}};
 
@@ -8,6 +9,108 @@ pub(crate) struct AutostartConfig {
     pub(crate) app_name: String,
     pub(crate) exe_path: PathBuf,
     pub(crate) args: Vec<String>,
+    pub(crate) mechanism: RegistrationMechanism,
+    pub(crate) scheduled_task_options: ScheduledTaskOptions,
+}
+
+impl AutostartConfig {
+    /// A `Native`-mechanism config for backend tests and helpers.
+    #[cfg(test)]
+    pub(crate) fn native(app_name: String, exe_path: PathBuf, args: Vec<String>) -> Self {
+        Self {
+            app_name,
+            exe_path,
+            args,
+            mechanism: RegistrationMechanism::Native,
+            scheduled_task_options: ScheduledTaskOptions::default(),
+        }
+    }
+}
+
+/// Which registration mechanism a registration uses. The default is each
+/// platform's existing primary path; the other mechanisms are opt-in and
+/// available only on their target platform.
+///
+/// The platform mismatch is validated when [`AutostartBuilder::build`] runs,
+/// not silently downgraded at registration time.
+#[non_exhaustive]
+#[derive(Clone, Debug, Eq, PartialEq, Default)]
+pub enum RegistrationMechanism {
+    /// Linux: XDG autostart desktop entry; Windows: `HKCU\...\Run`;
+    /// macOS: `SMAppService`/fallback agent.
+    #[default]
+    Native,
+    /// Linux only: a systemd user unit (`WantedBy=default.target`).
+    SystemdUserUnit,
+    /// Linux only: the Flatpak background portal
+    /// (`org.freedesktop.portal.Background`).
+    #[cfg(all(feature = "flatpak-portal", target_os = "linux"))]
+    FlatpakPortal,
+    /// Windows only: a scheduled task with a logon trigger, which can delay
+    /// or elevate the launch.
+    ScheduledTask,
+}
+
+impl RegistrationMechanism {
+    /// The mechanism name used in error messages and reports.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::SystemdUserUnit => "systemd-user-unit",
+            #[cfg(all(feature = "flatpak-portal", target_os = "linux"))]
+            Self::FlatpakPortal => "flatpak-portal",
+            Self::ScheduledTask => "scheduled-task",
+        }
+    }
+
+    /// Whether the current target platform supports the mechanism. The
+    /// Flatpak portal variant only exists when the `flatpak-portal` feature
+    /// is enabled, so naming it already implies the feature is on.
+    fn supported_on_current_platform(&self) -> bool {
+        match self {
+            Self::Native => true,
+            Self::SystemdUserUnit => cfg!(target_os = "linux"),
+            #[cfg(all(feature = "flatpak-portal", target_os = "linux"))]
+            Self::FlatpakPortal => true,
+            Self::ScheduledTask => cfg!(target_os = "windows"),
+        }
+    }
+}
+
+/// Windows `ScheduledTask` mechanism options: a logon delay and whether the
+/// task asks to run elevated. Fields are private; build through the builder
+/// and read through the accessor methods.
+#[derive(Clone, Debug, Eq, PartialEq, Default)]
+pub struct ScheduledTaskOptions {
+    delay: Option<Duration>,
+    elevated: bool,
+}
+
+impl ScheduledTaskOptions {
+    /// Delays the launch by `delay` after the logon trigger fires. The delay
+    /// is stored as an ISO 8601 duration on the task trigger.
+    pub fn with_delay(mut self, delay: Duration) -> Self {
+        self.delay = Some(delay);
+        self
+    }
+
+    /// Sets whether the task requests the highest run level. Registering an
+    /// elevated task from a non-admin process still succeeds; the launch then
+    /// needs the user's approval at logon.
+    pub fn with_elevated(mut self, elevated: bool) -> Self {
+        self.elevated = elevated;
+        self
+    }
+
+    /// The configured logon delay, if any.
+    pub fn delay(&self) -> Option<Duration> {
+        self.delay
+    }
+
+    /// Whether the task requests the highest run level.
+    pub fn is_elevated(&self) -> bool {
+        self.elevated
+    }
 }
 
 /// The state of the current platform's auto-start registration.
@@ -63,6 +166,8 @@ pub struct AutostartBuilder {
     app_name: Option<String>,
     exe_path: Option<PathBuf>,
     args: Vec<String>,
+    mechanism: RegistrationMechanism,
+    scheduled_task_options: Option<ScheduledTaskOptions>,
 }
 
 impl AutostartBuilder {
@@ -90,6 +195,33 @@ impl AutostartBuilder {
     pub fn with_args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.args = args.into_iter().map(Into::into).collect();
         self
+    }
+
+    /// Selects the registration mechanism. Defaults to
+    /// [`RegistrationMechanism::Native`], each platform's existing primary
+    /// path. Mechanisms unavailable on the current platform are rejected by
+    /// [`Self::build`].
+    pub fn with_mechanism(mut self, mechanism: RegistrationMechanism) -> Self {
+        self.mechanism = mechanism;
+        self
+    }
+
+    /// Sets the Windows `ScheduledTask` mechanism options. They are consumed
+    /// only when the mechanism is [`RegistrationMechanism::ScheduledTask`];
+    /// carrying them under another mechanism is rejected by [`Self::build`].
+    pub fn with_scheduled_task_options(mut self, options: ScheduledTaskOptions) -> Self {
+        self.scheduled_task_options = Some(options);
+        self
+    }
+
+    /// The configured registration mechanism.
+    pub fn mechanism(&self) -> &RegistrationMechanism {
+        &self.mechanism
+    }
+
+    /// The configured `ScheduledTask` mechanism options, if any.
+    pub fn scheduled_task_options(&self) -> Option<&ScheduledTaskOptions> {
+        self.scheduled_task_options.as_ref()
     }
 
     /// The configured application name.
@@ -124,12 +256,29 @@ impl AutostartBuilder {
                 exe_path.display()
             )));
         }
+        if !self.mechanism.supported_on_current_platform() {
+            return Err(Error::InvalidConfig(format!(
+                "registration mechanism {} is not supported on this platform",
+                self.mechanism.as_str()
+            )));
+        }
+        if self.mechanism != RegistrationMechanism::ScheduledTask
+            && self.scheduled_task_options.is_some()
+        {
+            return Err(Error::InvalidConfig(
+                "scheduled_task_options require the scheduled-task mechanism".to_owned(),
+            ));
+        }
         Ok(Autostart {
             registration_id: backend::registration_id(&app_name),
             config: AutostartConfig {
                 app_name,
                 exe_path,
                 args: self.args,
+                mechanism: self.mechanism,
+                scheduled_task_options: self
+                    .scheduled_task_options
+                    .unwrap_or_default(),
             },
             backend: PlatformAutostart::new()?,
         })
@@ -262,6 +411,49 @@ mod tests {
             .with_exe_path("mail")
             .build();
         assert!(matches!(relative_exe, Err(Error::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn test_autostart_builder_mechanism() {
+        let builder = Autostart::builder();
+        assert_eq!(builder.mechanism(), &RegistrationMechanism::default());
+        assert!(builder.scheduled_task_options().is_none());
+
+        let builder = Autostart::builder()
+            .with_mechanism(RegistrationMechanism::ScheduledTask)
+            .with_scheduled_task_options(
+                ScheduledTaskOptions::default().with_delay(Duration::from_secs(30)).with_elevated(true),
+            );
+        assert_eq!(builder.mechanism(), &RegistrationMechanism::ScheduledTask);
+        let options = builder.scheduled_task_options().unwrap();
+        assert_eq!(options.delay(), Some(Duration::from_secs(30)));
+        assert!(options.is_elevated());
+    }
+
+    #[test]
+    fn test_autostart_builder_mechanism_platform_mismatch() {
+        let autostart = Autostart::builder()
+            .with_app_name("Mail")
+            .with_mechanism(RegistrationMechanism::SystemdUserUnit)
+            .build();
+        #[cfg(target_os = "linux")]
+        assert!(autostart.is_ok());
+        #[cfg(not(target_os = "linux"))]
+        assert!(matches!(autostart, Err(Error::InvalidConfig(_))));
+    }
+
+    #[test]
+    fn test_autostart_builder_options_require_mechanism() {
+        let autostart = Autostart::builder()
+            .with_app_name("Mail")
+            .with_scheduled_task_options(ScheduledTaskOptions::default())
+            .build();
+        #[cfg(target_os = "windows")]
+        assert!(matches!(autostart, Err(Error::InvalidConfig(_))));
+        #[cfg(not(target_os = "windows"))]
+        // On non-Windows the mechanism check rejects first; both are
+        // InvalidConfig, so the assertion shape is identical.
+        assert!(matches!(autostart, Err(Error::InvalidConfig(_))));
     }
 
     #[test]

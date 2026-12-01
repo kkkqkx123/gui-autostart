@@ -22,12 +22,21 @@ use anyhow::{Result, bail};
 use gpui_kit::App;
 use gpui_kit::platform as gpui_platform;
 
-use autostart_host_gpui::{Autostart, AutostartStatus};
+use autostart_host_gpui::{Autostart, AutostartStatus, RegistrationMechanism};
 
 const APP_NAME: &str = "GPUI Autostart Example";
 
 fn main() {
-    let command = std::env::args().nth(1).unwrap_or_else(|| "status".into());
+    let mut args = std::env::args().skip(1);
+    let mut command = "status".to_owned();
+    let mut mechanism = "native".to_owned();
+    while let Some(arg) = args.next() {
+        if arg == "--mechanism" {
+            mechanism = args.next().unwrap_or_else(|| "native".into());
+        } else {
+            command = arg;
+        }
+    }
     if command == "probe" {
         if let Err(error) = probe_core() {
             eprintln!("autostart probe failed: {error:#}");
@@ -37,7 +46,7 @@ fn main() {
     }
     let mut exit_code = 0;
     gpui_platform::application().run(move |cx: &mut App| {
-        if let Err(error) = run(&command, cx) {
+        if let Err(error) = run(&command, &mechanism, cx) {
             eprintln!("autostart example failed: {error:#}");
             exit_code = 1;
         }
@@ -48,10 +57,26 @@ fn main() {
     });
 }
 
-fn run(command: &str, cx: &mut App) -> Result<()> {
+/// Maps a `--mechanism` name to the registration mechanism. The Flatpak
+/// portal name is only valid when the crate ships the feature.
+fn parse_mechanism(name: &str) -> Result<RegistrationMechanism> {
+    match name {
+        "native" => Ok(RegistrationMechanism::Native),
+        "systemd-user-unit" => Ok(RegistrationMechanism::SystemdUserUnit),
+        "scheduled-task" => Ok(RegistrationMechanism::ScheduledTask),
+        #[cfg(all(feature = "flatpak-portal", target_os = "linux"))]
+        "flatpak-portal" => Ok(RegistrationMechanism::FlatpakPortal),
+        other => {
+            bail!("unknown mechanism `{other}`: expected native, systemd-user-unit, scheduled-task or flatpak-portal")
+        }
+    }
+}
+
+fn run(command: &str, mechanism: &str, cx: &mut App) -> Result<()> {
     let autostart = Autostart::builder()
         .with_app_name(APP_NAME)
         .with_args(["--minimized"])
+        .with_mechanism(parse_mechanism(mechanism)?)
         .build()?;
     match command {
         "enable" => {
@@ -70,7 +95,7 @@ fn run(command: &str, cx: &mut App) -> Result<()> {
             );
             report_status_hint(&status);
         }
-        "verify" => verify(&autostart, cx)?,
+        "verify" => verify(&autostart, mechanism, cx)?,
         other => eprintln!("unknown command `{other}`: expected status, enable, disable, verify or probe"),
     }
     Ok(())
@@ -86,7 +111,7 @@ fn report_status_hint(status: &AutostartStatus) {
 
 /// Round trip: enable → assert enabled through the library *and* through the
 /// platform footprint → disable → assert both are gone.
-fn verify(autostart: &Autostart, cx: &mut App) -> Result<()> {
+fn verify(autostart: &Autostart, mechanism: &str, cx: &mut App) -> Result<()> {
     let exe = std::env::current_exe().expect("current executable path");
 
     println!("[1/4] enable");
@@ -105,7 +130,7 @@ fn verify(autostart: &Autostart, cx: &mut App) -> Result<()> {
             bail!("status after enable is {other:?}, expected enabled");
         }
     }
-    assert_platform_footprint(&exe, autostart.registration_id(), &status, true)?;
+    assert_mechanism_footprint(mechanism, exe, autostart.registration_id(), &status, true)?;
 
     println!("[3/4] disable");
     autostart.disable(cx)?;
@@ -115,10 +140,55 @@ fn verify(autostart: &Autostart, cx: &mut App) -> Result<()> {
     if status.is_enabled() {
         bail!("status after disable is {status:?}, expected disabled");
     }
-    assert_platform_footprint(&exe, autostart.registration_id(), &status, false)?;
+    assert_mechanism_footprint(mechanism, exe, autostart.registration_id(), &status, false)?;
 
     println!("verify: OK (enable → footprint → disable → clean)");
     Ok(())
+}
+
+/// Dispatches the independent footprint assertion to the selected mechanism.
+/// The native checks look at the platform footprint directly; the systemd
+/// and scheduled-task checks run their platform query read-only. The Flatpak
+/// portal offers no query, so only the library round trip runs there.
+fn assert_mechanism_footprint(
+    mechanism: &str,
+    exe: &std::path::Path,
+    registration_id: &str,
+    status: &AutostartStatus,
+    present: bool,
+) -> Result<()> {
+    match mechanism {
+        "native" => assert_platform_footprint(exe, registration_id, status, present),
+        "systemd-user-unit" => {
+            let unit = format!("{registration_id}.service");
+            let output = std::process::Command::new("systemctl")
+                .args(["--user", "is-enabled", &unit])
+                .output()?;
+            let enabled = String::from_utf8_lossy(&output.stdout).trim() == "enabled";
+            report_footprint("systemd user unit", unit, enabled, present)
+        }
+        "scheduled-task" => {
+            let output = std::process::Command::new("schtasks")
+                .args(["/query", "/tn", APP_NAME])
+                .output()?;
+            report_footprint("scheduled task", APP_NAME, output.status.success(), present)
+        }
+        "flatpak-portal" => {
+            println!("  flatpak portal: no queryable footprint; library round trip only");
+            Ok(())
+        }
+        other => bail!("unknown mechanism `{other}`"),
+    }
+}
+
+/// Fails unless the read-only platform query agrees with `present`.
+fn report_footprint(what: &str, name: &str, found: bool, present: bool) -> Result<()> {
+    if found == present {
+        println!("  {what} `{name}`: {} as expected", if present { "present" } else { "absent" });
+        Ok(())
+    } else {
+        bail!("{what} `{name}` is {} but expected {}", if found { "present" } else { "absent" }, if present { "present" } else { "absent" });
+    }
 }
 
 /// Independent of the library's `status()`: look at the actual platform
@@ -247,6 +317,7 @@ fn probe_core() -> Result<()> {
             }
             None => println!("probe config_dir: unresolvable"),
         }
+        report_linux_shapes(core.registration_id());
     }
 
     #[cfg(target_os = "windows")]
@@ -254,6 +325,7 @@ fn probe_core() -> Result<()> {
         let value = raw_run_value(APP_NAME);
         println!("probe Run value: {value:?}");
         println!("probe StartupApproved: {:?}", raw_startup_approved(APP_NAME));
+        report_windows_shapes(APP_NAME);
     }
 
     #[cfg(target_os = "macos")]
@@ -284,6 +356,104 @@ fn probe_core() -> Result<()> {
     }
     println!("probe: done (no registration changed)");
     Ok(())
+}
+
+/// Read-only report of the launch shapes this crate does not register:
+/// system-level autostart directories, user systemd units, and the sandbox
+/// forms (Flatpak background portal, Snap). Never writes anything.
+#[cfg(target_os = "linux")]
+fn report_linux_shapes(registration_id: &str) {
+    // System-level XDG autostart directories (`XDG_CONFIG_DIRS`, defaulting
+    // to /etc/xdg): same-named entries launch for every session.
+    let mut roots: Vec<std::path::PathBuf> = vec!["/etc/xdg/autostart".into()];
+    if let Some(dirs) = std::env::var("XDG_CONFIG_DIRS").ok() {
+        for dir in dirs.split(':').filter(|d| !d.is_empty()) {
+            roots.push(std::path::PathBuf::from(dir).join("autostart"));
+        }
+    }
+    for root in roots {
+        let entry = root.join(format!("{registration_id}.desktop"));
+        if entry.exists() {
+            println!(
+                "probe system entry: {} (read-only; this crate does not write it)",
+                entry.display()
+            );
+        }
+    }
+
+    // User systemd unit shape: report presence of the unit directory and the
+    // manager; enabling a unit is not part of this crate.
+    if let Some(home) = dirs::home_dir() {
+        let unit_dir = home.join(".config/systemd/user");
+        println!(
+            "probe systemd user unit: dir={} exists={} systemctl-in-path={}",
+            unit_dir.display(),
+            unit_dir.exists(),
+            systemctl_in_path(),
+        );
+    }
+
+    let flatpak = std::path::Path::new("/.flatpak-info").exists();
+    let snap = std::env::var("SNAP").ok().map(|_| ()).is_some();
+    println!(
+        "probe sandbox: flatpak={flatpak} snap={snap} \
+         (sandboxes need the background portal or a forwarded autostart path)"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn systemctl_in_path() -> bool {
+    std::env::var("PATH")
+        .map(|paths| {
+            paths
+                .split(':')
+                .any(|p| std::path::Path::new(p).join("systemctl").exists())
+        })
+        .unwrap_or(false)
+}
+
+/// Read-only report of the Windows launch shapes this crate does not
+/// register: Startup-folder shortcuts and same-named scheduled tasks
+/// (delayed or elevated). Never writes anything and never parses the
+/// undocumented `StartupApproved` blob beyond its presence.
+#[cfg(target_os = "windows")]
+fn report_windows_shapes(app_name: &str) {
+    use std::os::windows::process::CommandExt;
+
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let startup = std::path::PathBuf::from(appdata)
+            .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+        let names: Vec<String> = std::fs::read_dir(&startup)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .filter(|e| {
+                        e.path()
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().starts_with(app_name))
+                            .unwrap_or(false)
+                    })
+                    .map(|e| e.path().file_name().unwrap_or_default().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if names.is_empty() {
+            println!("probe startup folder: no {app_name:?} shortcut");
+        } else {
+            println!("probe startup folder: {names:?} (read-only)");
+        }
+    }
+
+    let query = std::process::Command::new("schtasks")
+        .args(["/query", "/tn", app_name])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output();
+    match query {
+        Ok(output) if output.status.success() => println!(
+            "probe scheduled task: {app_name:?} exists (read-only; this crate registers the Run key)"
+        ),
+        _ => println!("probe scheduled task: {app_name:?} absent"),
+    }
 }
 
 /// Read the raw `HKCU\...\Run` value named `name` through the registry API,
