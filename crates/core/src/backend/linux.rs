@@ -225,9 +225,9 @@ fn systemd_disable(config: &AutostartConfig) -> Result<()> {
     fs::remove_file(&path).map_err(Error::native)
 }
 
-/// Reads the unit state: present and `is-enabled` reports `enabled` for
-/// [`AutostartStatus::Enabled`]; anything else reports disabled. The state
-/// only reflects the unit, not the surrounding user session.
+/// Reads the unit state: the unit file plus `is-enabled`. Only an
+/// `enabled` report counts as enabled; other stored states count as
+/// disabled. Transport failures still report an error.
 fn systemd_status(config: &AutostartConfig) -> Result<AutostartStatus> {
     let path = systemd_unit_path(config)?;
     if !path.exists() {
@@ -235,15 +235,14 @@ fn systemd_status(config: &AutostartConfig) -> Result<AutostartStatus> {
     }
     let unit = format!("{}.service", desktop_file_id(&config.app_name));
     let output = systemctl(&["is-enabled", &unit])?;
-    if !output.status.success() {
-        return Err(systemctl_error(&["is-enabled", &unit], &output));
-    }
     let state = String::from_utf8_lossy(&output.stdout);
     if state.trim() == "enabled" {
-        Ok(AutostartStatus::Enabled)
-    } else {
-        Ok(AutostartStatus::Disabled)
+        return Ok(AutostartStatus::Enabled);
     }
+    if !String::from_utf8_lossy(&output.stderr).trim().is_empty() {
+        return Err(systemctl_error(&["is-enabled", &unit], &output));
+    }
+    Ok(AutostartStatus::Disabled)
 }
 
 /// The XDG autostart directory, `$XDG_CONFIG_HOME/autostart`.

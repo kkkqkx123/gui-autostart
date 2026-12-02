@@ -22,6 +22,9 @@ gpui-kit = ["autostart-host-gpui/gpui-kit"]
 # GPUI Fast. It replaces the default backend, so it replaces the flavor
 # feature too: build it with `--no-default-features --features gpui-fast`.
 gpui-fast = ["autostart-host-gpui/gpui-fast", "gpui-kit/gpui-fast"]
+# Flatpak background portal branch of `autostart-core`. Enable it only for
+# sandbox verification: `cargo run -p autostart_demo --features flatpak-portal`.
+flatpak-portal = ["autostart-core/flatpak-portal"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [

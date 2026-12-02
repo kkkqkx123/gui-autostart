@@ -307,6 +307,11 @@ mod scheduled_task {
     /// The Task Scheduler root folder, where the registration lives.
     const TASK_FOLDER: &str = "\\";
 
+    /// Wraps a Task Scheduler failure with the mechanism name for attribution.
+    fn task_error(error: impl std::error::Error + Send + Sync + 'static) -> Error {
+        Error::native_message(format!("scheduled-task: {error}"))
+    }
+
     pub(super) fn enable(config: &AutostartConfig) -> Result<()> {
         with_task_service(|service| {
             unsafe { register_task(service, config) }
@@ -316,13 +321,13 @@ mod scheduled_task {
     pub(super) fn disable(config: &AutostartConfig) -> Result<()> {
         with_task_service(|service| {
             let folder = unsafe { service.GetFolder(&BSTR::from(TASK_FOLDER)) }
-                .map_err(Error::native)?;
+                .map_err(task_error)?;
             let deleted = unsafe { folder.DeleteTask(&BSTR::from(task_name(config)), 0) };
             match deleted {
                 Ok(()) => Ok(()),
                 // An absent task is success, so `disable` stays idempotent.
                 Err(error) if is_not_found(&error) => Ok(()),
-                Err(error) => Err(Error::native(error)),
+                Err(error) => Err(task_error(error)),
             }
         })
     }
@@ -330,18 +335,18 @@ mod scheduled_task {
     pub(super) fn status(config: &AutostartConfig) -> Result<AutostartStatus> {
         with_task_service(|service| {
             let folder = unsafe { service.GetFolder(&BSTR::from(TASK_FOLDER)) }
-                .map_err(Error::native)?;
+                .map_err(task_error)?;
             let task = unsafe { folder.GetTask(&BSTR::from(task_name(config))) };
             match task {
                 Ok(task) => {
-                    if unsafe { task.Enabled() }.map_err(Error::native)?.as_bool() {
+                    if unsafe { task.Enabled() }.map_err(task_error)?.as_bool() {
                         Ok(AutostartStatus::Enabled)
                     } else {
                         Ok(AutostartStatus::Disabled)
                     }
                 }
                 Err(error) if is_not_found(&error) => Ok(AutostartStatus::Disabled),
-                Err(error) => Err(Error::native(error)),
+                Err(error) => Err(task_error(error)),
             }
         })
     }
@@ -364,7 +369,7 @@ mod scheduled_task {
             if initialized != S_OK && initialized != S_FALSE && initialized != RPC_E_CHANGED_MODE
             {
                 return Err(Error::native_message(format!(
-                    "CoInitializeEx failed: 0x{:08X}",
+                    "scheduled-task: CoInitializeEx failed: 0x{:08X}",
                     initialized.0
                 )));
             }
@@ -381,7 +386,7 @@ mod scheduled_task {
         let service: ITaskService =
             // SAFETY: COM is initialized by the caller.
             unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
-                .map_err(Error::native)?;
+                .map_err(task_error)?;
         // The optional server/user/domain/password parameters are all
         // empty: the service connects to the local machine under the
         // current user token.
@@ -394,7 +399,7 @@ mod scheduled_task {
                     &VARIANT::default(),
                     &VARIANT::default(),
                 )
-                .map_err(Error::native)?;
+                .map_err(task_error)?;
         }
         Ok(service)
     }
@@ -403,26 +408,26 @@ mod scheduled_task {
     unsafe fn register_task(service: &ITaskService, config: &AutostartConfig) -> Result<()> {
         let definition: ITaskDefinition =
             // SAFETY: `service` is a connected COM object.
-            unsafe { service.NewTask(0) }.map_err(Error::native)?;
+            unsafe { service.NewTask(0) }.map_err(task_error)?;
 
         // Logon trigger, optionally delayed with an ISO 8601 duration.
         let trigger: ILogonTrigger = unsafe {
             definition
                 .Triggers()
-                .map_err(Error::native)?
+                .map_err(task_error)?
                 .Create(TASK_TRIGGER_LOGON)
         }
-        .map_err(Error::native)?
+        .map_err(task_error)?
         .cast()
-        .map_err(Error::native)?;
+        .map_err(task_error)?;
         if let Some(delay) = config.scheduled_task_options.delay() {
             let duration = format!("PT{}S", delay.as_secs());
-            unsafe { trigger.SetDelay(&BSTR::from(duration)) }.map_err(Error::native)?;
+            unsafe { trigger.SetDelay(&BSTR::from(duration)) }.map_err(task_error)?;
         }
 
         if config.scheduled_task_options.is_elevated() {
-            let principal = unsafe { definition.Principal() }.map_err(Error::native)?;
-            unsafe { principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST) }.map_err(Error::native)?;
+            let principal = unsafe { definition.Principal() }.map_err(task_error)?;
+            unsafe { principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST) }.map_err(task_error)?;
         }
 
         // The executable path and arguments go into the exec action verbatim
@@ -430,24 +435,24 @@ mod scheduled_task {
         let action: IExecAction = unsafe {
             definition
                 .Actions()
-                .map_err(Error::native)?
+                .map_err(task_error)?
                 .Create(TASK_ACTION_EXEC)
         }
-        .map_err(Error::native)?
+        .map_err(task_error)?
         .cast()
-        .map_err(Error::native)?;
+        .map_err(task_error)?;
         unsafe { action.SetPath(&BSTR::from(config.exe_path.to_string_lossy().as_ref())) }
-            .map_err(Error::native)?;
+            .map_err(task_error)?;
         let arguments = config
             .args
             .iter()
             .map(|arg| quote_command_arg(arg))
             .collect::<Vec<_>>()
             .join(" ");
-        unsafe { action.SetArguments(&BSTR::from(arguments)) }.map_err(Error::native)?;
+        unsafe { action.SetArguments(&BSTR::from(arguments)) }.map_err(task_error)?;
 
         let folder: ITaskFolder =
-            unsafe { service.GetFolder(&BSTR::from(TASK_FOLDER)) }.map_err(Error::native)?;
+            unsafe { service.GetFolder(&BSTR::from(TASK_FOLDER)) }.map_err(task_error)?;
         unsafe {
             folder.RegisterTaskDefinition(
                 &BSTR::from(task_name(config)),
@@ -459,7 +464,7 @@ mod scheduled_task {
                 &VARIANT::default(),
             )
         }
-        .map_err(Error::native)?;
+        .map_err(task_error)?;
         Ok(())
     }
 

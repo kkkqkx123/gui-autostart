@@ -130,7 +130,7 @@ fn verify(autostart: &Autostart, mechanism: &str, cx: &mut App) -> Result<()> {
             bail!("status after enable is {other:?}, expected enabled");
         }
     }
-    assert_mechanism_footprint(mechanism, exe, autostart.registration_id(), &status, true)?;
+    assert_mechanism_footprint(mechanism, &exe, autostart.registration_id(), &status, true)?;
 
     println!("[3/4] disable");
     autostart.disable(cx)?;
@@ -140,7 +140,7 @@ fn verify(autostart: &Autostart, mechanism: &str, cx: &mut App) -> Result<()> {
     if status.is_enabled() {
         bail!("status after disable is {status:?}, expected disabled");
     }
-    assert_mechanism_footprint(mechanism, exe, autostart.registration_id(), &status, false)?;
+    assert_mechanism_footprint(mechanism, &exe, autostart.registration_id(), &status, false)?;
 
     println!("verify: OK (enable → footprint → disable → clean)");
     Ok(())
@@ -161,11 +161,22 @@ fn assert_mechanism_footprint(
         "native" => assert_platform_footprint(exe, registration_id, status, present),
         "systemd-user-unit" => {
             let unit = format!("{registration_id}.service");
+            let unit_path = dirs::config_dir().map(|dir| dir.join("systemd/user").join(&unit));
+            let Some(unit_path) = unit_path else {
+                bail!("cannot resolve the user configuration directory");
+            };
+            let file_exists = unit_path.exists();
+            report_footprint(
+                "systemd user unit file",
+                &unit_path.display().to_string(),
+                file_exists,
+                present,
+            )?;
             let output = std::process::Command::new("systemctl")
                 .args(["--user", "is-enabled", &unit])
                 .output()?;
             let enabled = String::from_utf8_lossy(&output.stdout).trim() == "enabled";
-            report_footprint("systemd user unit", unit, enabled, present)
+            report_footprint("systemd user unit", &unit, enabled, present)
         }
         "scheduled-task" => {
             let output = std::process::Command::new("schtasks")
