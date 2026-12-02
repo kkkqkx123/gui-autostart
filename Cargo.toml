@@ -13,6 +13,7 @@ license = "Apache-2.0"
 autostart-core = { path = "crates/core", version = "0.1.0" }
 autostart-host-gpui = { path = "crates/host-gpui", version = "0.1.0" }
 autostart-host-egui = { path = "crates/host-egui", version = "0.1.0" }
+autostart-host-cpui = { path = "crates/host-cpui", version = "0.1.0" }
 dirs = "7"
 thiserror = "2"
 # Optional dependency of the `flatpak-portal` feature; only resolved when
