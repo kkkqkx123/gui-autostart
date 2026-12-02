@@ -12,6 +12,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 autostart-core = { path = "crates/core", version = "0.1.0" }
 autostart-host-gpui = { path = "crates/host-gpui", version = "0.1.0" }
+autostart-host-egui = { path = "crates/host-egui", version = "0.1.0" }
 dirs = "7"
 thiserror = "2"
 # Optional dependency of the `flatpak-portal` feature; only resolved when
@@ -25,8 +26,8 @@ tempfile = "3"
 # applications onto a snapshot their `gpui::App` was not compiled against.
 # Kept in `[workspace.dependencies]` so the host pin checker keeps finding
 # `gpui-kit-backend` in this manifest.
-gpui-kit-backend = { package = "gpui-pre", version = "=0.3.10", default-features = false }
-gpui-fast-backend = { package = "gpui-fast", version = "0.1.12", default-features = false }
+gpui-kit-backend = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui-fast-backend = { package = "gpui-fast", version = "0.1.19", default-features = false }
 
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
