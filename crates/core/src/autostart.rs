@@ -10,6 +10,7 @@ pub(crate) struct AutostartConfig {
     pub(crate) exe_path: PathBuf,
     pub(crate) args: Vec<String>,
     pub(crate) mechanism: RegistrationMechanism,
+    #[cfg(target_os = "windows")]
     pub(crate) scheduled_task_options: ScheduledTaskOptions,
 }
 
@@ -22,6 +23,7 @@ impl AutostartConfig {
             exe_path,
             args,
             mechanism: RegistrationMechanism::Native,
+            #[cfg(target_os = "windows")]
             scheduled_task_options: ScheduledTaskOptions::default(),
         }
     }
@@ -276,6 +278,7 @@ impl AutostartBuilder {
                 exe_path,
                 args: self.args,
                 mechanism: self.mechanism,
+                #[cfg(target_os = "windows")]
                 scheduled_task_options: self
                     .scheduled_task_options
                     .unwrap_or_default(),

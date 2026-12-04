@@ -377,7 +377,7 @@ fn report_linux_shapes(registration_id: &str) {
     // System-level XDG autostart directories (`XDG_CONFIG_DIRS`, defaulting
     // to /etc/xdg): same-named entries launch for every session.
     let mut roots: Vec<std::path::PathBuf> = vec!["/etc/xdg/autostart".into()];
-    if let Some(dirs) = std::env::var("XDG_CONFIG_DIRS").ok() {
+    if let Ok(dirs) = std::env::var("XDG_CONFIG_DIRS") {
         for dir in dirs.split(':').filter(|d| !d.is_empty()) {
             roots.push(std::path::PathBuf::from(dir).join("autostart"));
         }

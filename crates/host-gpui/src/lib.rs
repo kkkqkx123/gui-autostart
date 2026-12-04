@@ -4,7 +4,15 @@
 //! platform's native login-item mechanism through
 //! [`autostart_core::Autostart`]; this crate adds only the GPUI thread check
 //! and takes the selected GPUI flavor's `gpui::App` on every operation, like
-//! every other handle into application state.
+//! every other handle into application state. The handle carries no extra
+//! behavior: enabling refreshes the stored entry, disabling removes it, and
+//! status reports only whether a registration exists. The stored identifier
+//! follows each platform's naming habit, so the same application name can map
+//! to different keys on different systems.
+//!
+//! There is intentionally no per-frame work to pump and nothing to wake up:
+//! autostart performs no callbacks and shows no interface. Do not add a pump,
+//! waker, or repaint hook here.
 //!
 //! Select exactly one GPUI flavor: `gpui-kit` (GPUI Kit's `gpui-pre` types,
 //! the default) or `gpui-fast` (GPUI Fast). Disable default features when
