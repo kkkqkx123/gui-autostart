@@ -18,7 +18,9 @@
 //! interface, and needs no redraw wake-up, so there is nothing to bridge back
 //! into a frame. There is intentionally no pump, waker, or repaint hook here.
 //! Bare command-line tools without any interface use `autostart-core` directly
-//! and arrange the main thread themselves.
+//! and arrange the main thread themselves. Core and hosts hold no shared
+//! service, so mixing layers in one process stays consistent; no exit release
+//! is needed, disable only when the registration must go away.
 
 mod host;
 

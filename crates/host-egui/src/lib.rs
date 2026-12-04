@@ -17,7 +17,9 @@
 //! interface, so there is nothing to bridge back into an update. There is
 //! intentionally no pump or repaint hook here. Bare command-line tools without
 //! any interface use `autostart-core` directly and arrange the main thread
-//! themselves.
+//! themselves. Core and hosts hold no shared service, so mixing layers in one
+//! process stays consistent; no exit release is needed, disable only when the
+//! registration must go away.
 
 mod host;
 

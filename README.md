@@ -69,6 +69,19 @@ stored executable and arguments still match the current configuration.
 `enable` and `disable` are idempotent: `enable` refreshes the registration
 with the current settings, and `disable` succeeds when nothing is registered.
 
+## Framework integration
+
+The core handle is `Send + Sync` and performs no callbacks, so it needs no
+pump, waker, or repaint hook. Each host adapter forwards to the core and adds
+only the creating-thread check (`Rc` plus thread identity, `WrongThread` on
+misuse), which on every framework lands on its main or UI thread and also
+satisfies the macOS login-item threading expectation. The GPUI host takes the
+selected flavor's `gpui::App` on every call to pin usage to the GPUI thread;
+the CPUI and egui hosts take no framework type. Core and hosts hold no shared
+service, so mixing layers in one process stays consistent; the `hosts` probe
+command builds the same registration through all four and asserts equal
+identifiers and statuses without writing anything.
+
 ## Selecting a GPUI flavor (host crate only)
 
 | feature | GPUI flavor |
@@ -154,6 +167,8 @@ cargo run -p autostart_demo -- verify --mechanism all
 # The same round trip through an opt-in mechanism
 cargo run -p autostart_demo -- verify --mechanism systemd-user-unit   # Linux
 cargo run -p autostart_demo -- verify --mechanism scheduled-task      # Windows
+# Cross-host parity: same identifier and status through core/cpui/egui/gpui, read-only
+cargo run -p autostart_demo -- hosts
 # Read-only environment and footprint report; changes no registration
 cargo run -p autostart_demo -- probe
 ```

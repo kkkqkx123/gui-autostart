@@ -3,7 +3,7 @@ name = "autostart_demo"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Windowless CLI demonstrating autostart-host-gpui: status, enable, disable and verify"
+description = "Windowless CLI demonstrating autostart core and host adapters: status, enable, disable, verify and host parity"
 
 [dependencies]
 # The published GPUI Kit release supplies the application shell and the GPUI
@@ -11,6 +11,8 @@ description = "Windowless CLI demonstrating autostart-host-gpui: status, enable,
 # features below select one GPUI for both.
 gpui-kit = { version = "0.11", default-features = false }
 autostart-host-gpui = { path = "../../crates/host-gpui", default-features = false }
+autostart-host-cpui = { path = "../../crates/host-cpui" }
+autostart-host-egui = { path = "../../crates/host-egui" }
 autostart-core = { path = "../../crates/core" }
 anyhow = "1"
 dirs = "7"

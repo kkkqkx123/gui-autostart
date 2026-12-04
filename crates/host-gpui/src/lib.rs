@@ -22,7 +22,10 @@
 //! `Autostart` is not `Send`: create it and call it on the GPUI thread. The
 //! GPUI thread is the main thread, which also satisfies the macOS login-item
 //! threading expectation. Bare command-line tools without GPUI use
-//! `autostart-core` directly and arrange the main thread themselves.
+//! `autostart-core` directly and arrange the main thread themselves. Core and
+//! hosts hold no shared service, so mixing layers in one process stays
+//! consistent; no pump and no exit release are needed, disable only when the
+//! registration must go away.
 
 #[cfg(all(feature = "gpui-kit", feature = "gpui-fast"))]
 compile_error!(

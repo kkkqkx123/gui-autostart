@@ -6,6 +6,7 @@
 //! cargo run -p autostart_demo -- disable
 //! cargo run -p autostart_demo -- verify   # enable → assert → disable, exit 0/1
 //! cargo run -p autostart_demo -- verify --mechanism all   # every mechanism for this platform
+//! cargo run -p autostart_demo -- hosts    # core/cpui/egui/gpui parity, read-only
 //! cargo run -p autostart_demo -- probe    # core-only, no event loop
 //! ```
 //!
@@ -20,9 +21,11 @@
 //! that the desktop would still skip (`OnlyShowIn`, `NotShowIn`,
 //! `NoDisplay`, `DBusActivatable`) is reported as a warning because
 //! `status()` intentionally tracks only the entry's own disable keys.
-//! `probe` bypasses the GPUI host entirely and uses `autostart-core`
-//! directly, so it runs headless and isolates platform failures from host
-//! bridging.
+//! `hosts` builds the same registration through `core` and each host adapter
+//! and compares their identifiers and read-only statuses, proving the hosts
+//! add only the thread check. `probe` bypasses the GPUI host entirely and
+//! uses `autostart-core` directly, so it runs headless and isolates platform
+//! failures from host bridging.
 #![allow(missing_docs)]
 
 use anyhow::{Result, bail};
@@ -106,7 +109,8 @@ fn run(command: &str, mechanism: &str, cx: &mut App) -> Result<()> {
             report_status_hint(&status);
         }
         "verify" => verify(&autostart, mechanism, cx)?,
-        other => eprintln!("unknown command `{other}`: expected status, enable, disable, verify or probe"),
+        "hosts" => report_host_parity(cx)?,
+        other => eprintln!("unknown command `{other}`: expected status, enable, disable, verify, hosts or probe"),
     }
     Ok(())
 }
@@ -152,6 +156,53 @@ fn verify_all(cx: &mut App) -> Result<()> {
             .map_err(|error| anyhow::anyhow!("mechanism {mechanism} failed: {error:#}"))?;
     }
     println!("verify all: OK");
+    Ok(())
+}
+
+/// Builds the same registration through `core` and every host adapter and
+/// compares the read-only view. The hosts own no platform logic, so their
+/// identifiers and statuses must agree; any divergence is a host bridging
+/// bug, not a platform difference. Never writes anything.
+fn report_host_parity(cx: &mut App) -> Result<()> {
+    let core = autostart_core::Autostart::builder()
+        .with_app_name(APP_NAME)
+        .with_args(["--minimized"])
+        .build()?;
+    let cpui = autostart_host_cpui::Autostart::builder()
+        .with_app_name(APP_NAME)
+        .with_args(["--minimized"])
+        .build()?;
+    let egui = autostart_host_egui::Autostart::builder()
+        .with_app_name(APP_NAME)
+        .with_args(["--minimized"])
+        .build()?;
+    let gpui = Autostart::builder()
+        .with_app_name(APP_NAME)
+        .with_args(["--minimized"])
+        .build()?;
+    let ids = [
+        ("core", core.registration_id().to_owned()),
+        ("cpui", cpui.registration_id().to_owned()),
+        ("egui", egui.registration_id().to_owned()),
+        ("gpui", gpui.registration_id().to_owned()),
+    ];
+    for (host, id) in &ids {
+        println!("hosts {host} registration_id: {id}");
+    }
+    if !ids.iter().all(|(_, id)| id == &ids[0].1) {
+        bail!("host registration identifiers diverge: {ids:?}");
+    }
+    let core_status = core.status()?;
+    let cpui_status = cpui.status()?;
+    let egui_status = egui.status()?;
+    let gpui_status = gpui.status(cx)?;
+    println!(
+        "hosts status: core={core_status:?} cpui={cpui_status:?} egui={egui_status:?} gpui={gpui_status:?}"
+    );
+    if core_status != cpui_status || core_status != egui_status || core_status != gpui_status {
+        bail!("host statuses diverge: core={core_status:?} cpui={cpui_status:?} egui={egui_status:?} gpui={gpui_status:?}");
+    }
+    println!("hosts: OK (identifiers and statuses agree, no registration changed)");
     Ok(())
 }
 

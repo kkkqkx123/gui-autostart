@@ -55,6 +55,10 @@ if !autostart.is_enabled(cx)? {
 
 `app_name` 是注册项的名称（注册表值名称、`.desktop` 文件名、`LaunchAgent` label）。Linux 与 macOS 会清洗名称，Windows 保留原文，因此同一名称在各平台下的存储键可能不同。可执行文件默认取 `std::env::current_exe()`，且必须是绝对路径。`status` 只报告注册项是否存在，不比对已存可执行路径与参数是否与当前配置一致。`enable` 和 `disable` 是幂等的：`enable` 会以当前设置刷新注册，`disable` 在没有注册项时同样成功。
 
+## 框架集成
+
+内核句柄是 `Send + Sync` 且不产生回调，因此不需要泵、唤醒或重绘钩子。每个宿主适配层仅透传内核并附加创建线程检查（`Rc` 加线程身份，误用报 `WrongThread`），在各自框架下恰好落在主线程或 UI 线程，同时满足 macOS 登录项的线程期望。GPUI 宿主每个调用都接受所选 flavor 的 `gpui::App` 以便钉死在 GPUI 线程；CPUI 与 egui 宿主不接受框架类型。内核与宿主之间没有共享服务，同进程混用各层依然一致；`hosts` 探针命令经四层构建同一注册并断言标识与状态一致，全程只读。
+
 ## 选择 GPUI flavor（仅 host crate）
 
 | feature | GPUI flavor |
@@ -99,6 +103,8 @@ cargo run -p autostart_demo -- verify --mechanism all
 # 通过可选机制执行同一往返验证
 cargo run -p autostart_demo -- verify --mechanism systemd-user-unit   # Linux
 cargo run -p autostart_demo -- verify --mechanism scheduled-task      # Windows
+# 跨宿主对等：经 core/cpui/egui/gpui 比较同一标识与只读状态，不改变注册
+cargo run -p autostart_demo -- hosts
 # 只读的环境与痕迹报告，不改变任何注册
 cargo run -p autostart_demo -- probe
 ```
