@@ -149,6 +149,8 @@ cargo run -p autostart_demo -- enable
 cargo run -p autostart_demo -- disable
 # Round trip: enable → assert the platform footprint → disable → assert clean
 cargo run -p autostart_demo -- verify
+# Every mechanism the current platform supports in one invocation
+cargo run -p autostart_demo -- verify --mechanism all
 # The same round trip through an opt-in mechanism
 cargo run -p autostart_demo -- verify --mechanism systemd-user-unit   # Linux
 cargo run -p autostart_demo -- verify --mechanism scheduled-task      # Windows

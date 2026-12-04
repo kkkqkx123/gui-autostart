@@ -5,6 +5,7 @@
 //! cargo run -p autostart_demo -- enable
 //! cargo run -p autostart_demo -- disable
 //! cargo run -p autostart_demo -- verify   # enable → assert → disable, exit 0/1
+//! cargo run -p autostart_demo -- verify --mechanism all   # every mechanism for this platform
 //! cargo run -p autostart_demo -- probe    # core-only, no event loop
 //! ```
 //!
@@ -13,6 +14,12 @@
 //! value is read back through the raw registry API, on Linux the exact
 //! `.desktop` file for the registration id is checked, and on macOS the
 //! `SMAppService` state plus the fallback `LaunchAgent` plist are reported.
+//! `verify --mechanism all` repeats the round trip for every mechanism the
+//! current platform supports, so one invocation covers native plus the
+//! opt-in systemd unit / scheduled task paths. On Linux a present entry
+//! that the desktop would still skip (`OnlyShowIn`, `NotShowIn`,
+//! `NoDisplay`, `DBusActivatable`) is reported as a warning because
+//! `status()` intentionally tracks only the entry's own disable keys.
 //! `probe` bypasses the GPUI host entirely and uses `autostart-core`
 //! directly, so it runs headless and isolates platform failures from host
 //! bridging.
@@ -73,6 +80,9 @@ fn parse_mechanism(name: &str) -> Result<RegistrationMechanism> {
 }
 
 fn run(command: &str, mechanism: &str, cx: &mut App) -> Result<()> {
+    if command == "verify" && mechanism == "all" {
+        return verify_all(cx);
+    }
     let autostart = Autostart::builder()
         .with_app_name(APP_NAME)
         .with_args(["--minimized"])
@@ -98,6 +108,50 @@ fn run(command: &str, mechanism: &str, cx: &mut App) -> Result<()> {
         "verify" => verify(&autostart, mechanism, cx)?,
         other => eprintln!("unknown command `{other}`: expected status, enable, disable, verify or probe"),
     }
+    Ok(())
+}
+
+/// Every mechanism name `verify --mechanism all` should exercise on this
+/// platform. The Flatpak portal only appears when the crate ships the
+/// feature, because naming it otherwise would fail to build.
+fn default_mechanisms() -> Vec<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(all(feature = "flatpak-portal", target_os = "linux"))]
+        {
+            return vec!["native", "systemd-user-unit", "flatpak-portal"];
+        }
+        #[cfg(not(all(feature = "flatpak-portal", target_os = "linux")))]
+        {
+            return vec!["native", "systemd-user-unit"];
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return vec!["native", "scheduled-task"];
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        return vec!["native"];
+    }
+}
+
+/// Repeats the single-mechanism round trip for every supported mechanism so
+/// one invocation covers the native path plus the opt-in unit / task paths.
+/// A mechanism that reports `RequiresApproval` still counts as registered;
+/// any other failure aborts the run with the mechanism name attached.
+fn verify_all(cx: &mut App) -> Result<()> {
+    for mechanism in default_mechanisms() {
+        println!("verify mechanism: {mechanism}");
+        let autostart = Autostart::builder()
+            .with_app_name(APP_NAME)
+            .with_args(["--minimized"])
+            .with_mechanism(parse_mechanism(mechanism)?)
+            .build()?;
+        verify(&autostart, mechanism, cx)
+            .map_err(|error| anyhow::anyhow!("mechanism {mechanism} failed: {error:#}"))?;
+    }
+    println!("verify all: OK");
     Ok(())
 }
 
@@ -260,6 +314,11 @@ fn assert_platform_footprint(
             bail!("expected no {} after disable", exact.display());
         }
         println!("  linux footprint ok: {}", exact.display());
+        if present {
+            if let Some(contents) = exact_contents.as_deref() {
+                report_display_conditions(contents);
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -289,6 +348,29 @@ fn assert_platform_footprint(
     }
 
     Ok(())
+}
+
+/// Warns about entry keys the desktop owns outside the library status.
+/// `status()` tracks only the entry's own disable keys and its `TryExec`
+/// target; these display conditions can still keep a present entry from
+/// launching, so the verify step reports them without failing.
+#[cfg(target_os = "linux")]
+fn report_display_conditions(contents: &str) {
+    for key in [
+        "OnlyShowIn=",
+        "NotShowIn=",
+        "NoDisplay=true",
+        "DBusActivatable=true",
+    ] {
+        let hit = contents
+            .lines()
+            .any(|line| line.trim_start().starts_with(key));
+        if hit {
+            println!(
+                "  linux note: entry sets {key} the desktop may skip launch despite enabled status"
+            );
+        }
+    }
 }
 
 /// Core-only probe without any event loop. Uses `autostart-core` directly so

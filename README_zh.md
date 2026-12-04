@@ -94,6 +94,8 @@ cargo run -p autostart_demo -- enable
 cargo run -p autostart_demo -- disable
 # 往返验证：启用 → 断言平台痕迹 → 禁用 → 断言痕迹消失
 cargo run -p autostart_demo -- verify
+# 一次覆盖当前平台支持的全部机制
+cargo run -p autostart_demo -- verify --mechanism all
 # 通过可选机制执行同一往返验证
 cargo run -p autostart_demo -- verify --mechanism systemd-user-unit   # Linux
 cargo run -p autostart_demo -- verify --mechanism scheduled-task      # Windows
